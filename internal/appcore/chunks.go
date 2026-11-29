@@ -112,7 +112,11 @@ func (a *AppCore) sendChunkedBigFile(contactID, filePath, replyToID string) erro
 		KeyB64: base64.StdEncoding.EncodeToString(key),
 	}
 	rawMeta, _ := json.Marshal(meta)
-	return a.SendText(contactID, "[HYDRA_BIGFILE]:"+string(rawMeta), replyToID)
+	errSend := a.SendText(contactID, "[HYDRA_BIGFILE]:"+string(rawMeta), replyToID)
+	if filepath.Base(filepath.Dir(filePath)) == "tmp_uploads" {
+		_ = os.Remove(filePath)
+	}
+	return errSend
 }
 
 func (a *AppCore) downloadChunkedBigFile(metaJson string) error {

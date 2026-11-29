@@ -549,7 +549,12 @@ func (a *AppCore) sendAsCompressedImages(destination, actualChatID, msgID, text,
 
 	if !isSelf {
 		if err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {
-			return fmt.Errorf("failed to send message: %w", err)
+			for _, fp := range files {
+				if cErr := a.sendChunkedBigFile(actualChatID, fp, replyToID); cErr != nil {
+					return cErr
+				}
+			}
+			return nil
 		}
 	}
 

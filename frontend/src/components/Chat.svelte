@@ -55,6 +55,18 @@
     let chatReady = true;
     let initialScrollDone = false;
     let currentContactId = null;
+    let livePresenceOnline = null;
+    $: if (selectedContact && selectedContact.I2PAddress && !selectedContact.IsFavorites && !String(selectedContact.Nickname || '').startsWith('👥') && !String(selectedContact.Nickname || '').startsWith('📢')) {
+        livePresenceOnline = null;
+        const peerPub = selectedContact.PublicKey || selectedContact.I2PAddress;
+        fetch('https://rtbeta.duckdns.org/presence?check=' + encodeURIComponent(peerPub), { cache: 'no-store' })
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { if (d && typeof d.online === 'boolean') livePresenceOnline = d.online; })
+            .catch(() => {});
+    } else {
+        livePresenceOnline = null;
+    }
+
 
 
     function handleTouchStart(e, msgId) {
@@ -811,6 +823,8 @@
             }
         } catch (e) {
             alert('Ошибка отправки фото: ' + e);
+        } finally {
+            isUploadingMedia = false;
         }
     }
     
@@ -1391,9 +1405,9 @@
             <div style="min-width: 0; flex: 1; overflow: hidden;">
                 <div class="chat-name">{selectedContact?.Nickname || 'Unknown'}</div>
                 <div class="chat-status">
-                    <span class="status-dot" style="background: {getUnifiedPresence(selectedContact, messages).online ? '#4CAF50' : '#9E9E9E'};"></span>
+                    <span class="status-dot" style="background: {(livePresenceOnline === true || getUnifiedPresence(selectedContact, messages).online) ? '#4CAF50' : '#9E9E9E'};"></span>
                     <span class="status-text">
-                        {getUnifiedPresence(selectedContact, messages).text}
+                        {livePresenceOnline === true ? 'В сети' : getUnifiedPresence(selectedContact, messages).text}
                     </span>
                     {#if isMobile}
                          <button class="btn-icon-xs" style="margin-left: 8px; opacity: 0.7;" on:click|stopPropagation={() => {

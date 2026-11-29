@@ -91,15 +91,15 @@ func (a *AppCore) GetAppAboutInfo() *AppAboutInfo {
 		}
 		if yaOk || gOk {
 			a.SetNetworkStatus(StatusConnecting)
-			netInfo = fmt.Sprintf("⚠️ Интернет работает (Яндекс: %v, Google: %v), переподключение к VPS...", yaOk, gOk)
+			netInfo = fmt.Sprintf("⚠️ Интернет работает (VPS: %v, Интернет: %v), переподключение к VPS...", yaOk, gOk)
 		} else {
 			a.SetNetworkStatus(StatusOffline)
-			netInfo = "❌ Нет интернета (Яндекс и Google недоступны)"
+			netInfo = "❌ Нет интернета (нет доступа к сети)"
 		}
 	}
 
 	return &AppAboutInfo{
-		AppVersion: "3.7.0-hydra",
+		AppVersion: "3.7.1-hydra",
 		I2PVersion: netInfo,
 		I2PPath:    "Локальная зашифрованная БД (SQLite E2EE)",
 		Author:     "@RTbeta (Hydra) | Оригинал ядра: @nullcoredev (TeleGhost)",

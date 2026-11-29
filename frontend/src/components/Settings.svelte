@@ -1,7 +1,7 @@
 <script>
 
     const HYDRA_GH_REPO = "Andreyll9/Hydra";
-    const HYDRA_LOCAL_VER = "3.7.0";
+    const HYDRA_LOCAL_VER = "3.7.1";
     let updateChecking = false;
     let updateStatusText = '';
     let updateDownloadUrl = '';
@@ -129,7 +129,7 @@
     let isPingingServer = false;
     async function verifyHydraConnection() {
         isPingingServer = true;
-        pingStatusText = '⏳ Пинг сервера 191.223.137.164:8085...';
+        pingStatusText = '⏳ Пинг сервера rtbeta.duckdns.org...';
         const t0 = Date.now();
         try {
             const r = await fetch('https://rtbeta.duckdns.org/health?pub=' + encodeURIComponent(myDestination || 'ping'), { cache: 'no-store' });
@@ -145,7 +145,7 @@
             if (info && info.i2p_version) {
                 pingStatusText = info.i2p_version;
             } else {
-                pingStatusText = '❌ Узел 191.223.137.164:8085 не ответил';
+                pingStatusText = '❌ Узел rtbeta.duckdns.org не ответил';
             }
         } catch (e) {
             pingStatusText = '❌ Ошибка проверки: ' + String(e);
@@ -838,7 +838,7 @@
                                 <img src="/icon.png" alt="Hydra" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
                             </div>
                             <h2 class="about-title">Hydra</h2>
-                            <p class="about-version">Version {aboutInfo.app_version || '3.7.0-hydra'}</p>
+                            <p class="about-version">Version {aboutInfo.app_version || '3.7.1-hydra'}</p>
 
         <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
             <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">
@@ -891,20 +891,6 @@
                                     <span class="info-label-fancy">Хранилище данных</span>
                                     <span class="info-value-fancy" style="font-family: monospace; font-size: 11px; word-break: break-all;">{aboutInfo.i2p_path || '~/.teleghost/i2pd'}</span>
                                 </div>
-                            </div>
-
-                            <div 
-                                class="update-action-row" 
-                                role="button"
-                                tabindex="0"
-                                on:click={onCheckUpdates}
-                                on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && onCheckUpdates()}
-                            >
-                                <div class="info-icon accent">{@html Icons.Refresh}</div>
-                                <div class="info-content">
-                                    <span class="info-value-fancy accent">Обновить приложение</span>
-                                </div>
-                                <div class="chevron">{@html Icons.ChevronRight}</div>
                             </div>
                         </div>
 

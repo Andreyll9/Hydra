@@ -100,6 +100,13 @@
                 }
             }
         }
+        const c = String(m.Content || '');
+        if (c.startsWith('[HYDRA_BIGFILE]:')) {
+            try {
+                const bf = JSON.parse(c.slice('[HYDRA_BIGFILE]:'.length));
+                items.push({ name: bf.name || 'Файл', size: bf.size || 0, bigfileJson: c.slice('[HYDRA_BIGFILE]:'.length), ts: m.Timestamp });
+            } catch (e) {}
+        }
         return items;
     }).reverse();
 
@@ -480,7 +487,7 @@
         </div>
         <div style="font-size: 24px; font-weight: 800; color: #fff; text-align: center;">{contact.Nickname}</div>
         <div style="font-size: 13px; color: #9CA3AF; margin-top: 4px;">
-            {getUnifiedPresence(contact).text} <span style="background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 100px; font-size: 11px; margin-left: 4px;">защищено E2EE</span>
+            {getUnifiedPresence(contact, messages).text} <span style="background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 100px; font-size: 11px; margin-left: 4px;">защищено E2EE</span>
         </div>
 
         <!-- Плитки действий профиля: Чат | Звук | Звонок (только 1-на-1) | Блокировка по таймеру -->
@@ -631,7 +638,9 @@
                                 <div style="font-size: 13px; font-weight: 700; color: #E5E7EB; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📄 {f.name}</div>
                                 <div style="font-size: 11px; color: #9CA3AF; margin-top: 2px;">{f.size ? (f.size / 1024).toFixed(1) + ' КБ' : 'Файл'}</div>
                             </div>
-                            {#if onSaveFile && f.path}
+                            {#if f.bigfileJson}
+                                <button type="button" on:click={() => AppActions.AcceptFileTransfer('BIGFILE:' + f.bigfileJson)} style="background: #10B981; color: #fff; border: none; border-radius: 100px; padding: 6px 12px; font-size: 11px; font-weight: 700; cursor: pointer;">⬇️</button>
+                            {:else if onSaveFile && f.path}
                                 <button type="button" on:click={() => onSaveFile(f.path, f.name)} style="background: #1D4ED8; color: #fff; border: none; border-radius: 100px; padding: 6px 12px; font-size: 11px; font-weight: 700; cursor: pointer;">⬇️</button>
                             {/if}
                         </div>

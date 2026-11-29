@@ -567,7 +567,7 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
         window.statusBarColor = android.graphics.Color.parseColor("#121212")
         window.navigationBarColor = android.graphics.Color.parseColor("#121212")
 
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // FLAG_KEEP_SCREEN_ON убран для экономии батареи
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         webView = WebView(this).apply {
@@ -765,6 +765,7 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                         contentValues.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
                         resolver.update(uri, contentValues, null, null)
                     }
+                    if (path.contains("/temp/") || path.contains("/tmp_uploads/")) { file.delete() }
                     android.widget.Toast.makeText(this, "✅ Сохранено в папку Download/Hydra!", android.widget.Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {

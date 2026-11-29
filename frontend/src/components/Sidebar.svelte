@@ -74,8 +74,21 @@
                 try {
                     const b64 = await AppActions.GetFileBase64(filePath);
                     if (b64) {
-                        newStoryImage = 'data:image/jpeg;base64,' + b64;
-                        newStoryVideo = '';
+                        const img = new Image();
+                        img.onload = () => {
+                            const c = document.createElement('canvas');
+                            const maxD = 720;
+                            let w = img.width || 600, h = img.height || 800;
+                            if (w > maxD || h > maxD) {
+                                if (w > h) { h = Math.round(h * maxD / w); w = maxD; }
+                                else { w = Math.round(w * maxD / h); h = maxD; }
+                            }
+                            c.width = w; c.height = h;
+                            c.getContext('2d').drawImage(img, 0, 0, w, h);
+                            newStoryImage = c.toDataURL('image/jpeg', 0.78);
+                            newStoryVideo = '';
+                        };
+                        img.src = 'data:image/jpeg;base64,' + b64;
                     }
                 } catch (e) {}
             };
@@ -800,18 +813,21 @@
             </div>
 
         
-            {#each hydraStories as st}
-                <div on:click={() => openHydraStory(st)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px;">
-                    <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: linear-gradient(135deg, #8AB4F8, #4285F4);">
+            {#each groupedStories as grp}
+                <div on:click={() => openStoryGroup(grp)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px; position: relative;">
+                    <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: {grp.hasUnseen ? 'linear-gradient(135deg, #10B981, #3B82F6)' : 'rgba(255,255,255,0.2)'};">
                         <div style="width: 100%; height: 100%; border-radius: 50%; background: #1E1F22; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                            {#if st.image}
-                                <img src={st.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
+                            {#if grp.latest.image}
+                                <img src={grp.latest.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
                             {:else}
                                 <span style="font-size: 20px;">🔥</span>
                             {/if}
                         </div>
                     </div>
-                    <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{st.author}</span>
+                    {#if grp.items.length > 1}
+                        <span style="position: absolute; top: 0; right: 2px; background: #1D4ED8; color: #fff; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 10px;">{grp.items.length}</span>
+                    {/if}
+                    <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{grp.author}</span>
                 </div>
             {/each}
         </div>
