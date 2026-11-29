@@ -100,12 +100,12 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
             }
         }
 
-                        @JavascriptInterface
+                                @JavascriptInterface
         fun downloadAndVerifyUpdate(apkUrl: String, expectedSha256: String) {
             Thread {
                 try {
                     runOnUiThread {
-                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⏳ Скачивание APK...');", null)
+                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⏳ Подключение к серверу обновлений...', 0);", null)
                     }
                     val tempDir = File(filesDir, "tmp_uploads")
                     if (!tempDir.exists()) tempDir.mkdirs()
@@ -114,7 +114,10 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                     conn.instanceFollowRedirects = true
                     conn.connectTimeout = 15000
                     conn.readTimeout = 30000
+                    val totalBytes = conn.contentLengthLong
                     val md = java.security.MessageDigest.getInstance("SHA-256")
+                    var downloaded = 0L
+                    var lastReportMs = 0L
                     conn.inputStream.use { input ->
                         FileOutputStream(apkFile).use { output ->
                             val buf = ByteArray(16384)
@@ -122,18 +125,37 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                             while (input.read(buf).also { read = it } != -1) {
                                 output.write(buf, 0, read)
                                 md.update(buf, 0, read)
+                                downloaded += read
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastReportMs > 250) {
+                                    lastReportMs = nowMs
+                                    val pct = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt() else -1
+                                    val mbDone = String.format(java.util.Locale.US, "%.1f", downloaded / 1048576.0)
+                                    val label = if (totalBytes > 0) {
+                                        val mbAll = String.format(java.util.Locale.US, "%.1f", totalBytes / 1048576.0)
+                                        "⬇️ Скачивание: $pct% ($mbDone / $mbAll МБ)"
+                                    } else {
+                                        "⬇️ Скачано: $mbDone МБ..."
+                                    }
+                                    val safeLabel = JSONObject.quote(label)
+                                    runOnUiThread {
+                                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($safeLabel, $pct);", null)
+                                    }
+                                }
                             }
                         }
+                    }
+                    runOnUiThread {
+                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('🔍 Проверка SHA-256 и подписи APK...', 100);", null)
                     }
                     val actualFileHash = md.digest().joinToString("") { "%02x".format(it) }
                     if (expectedSha256.isNotEmpty() && !actualFileHash.equals(expectedSha256.trim(), ignoreCase = true)) {
                         apkFile.delete()
                         runOnUiThread {
-                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: SHA-256 файла не совпадает!');", null)
+                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: SHA-256 файла не совпадает!', -1);", null)
                         }
                         return@Thread
                     }
-                    // Проверка подписи скачанного APK
                     val expectedCert = "AF3C225F897FBC937DABC30D2517B1325D901EED1954FF8BCD03D82E8A8637ED"
                     val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners ?: emptyArray()
@@ -148,12 +170,19 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                     if (!sigValid) {
                         apkFile.delete()
                         runOnUiThread {
-                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не принадлежит Hydra!');", null)
+                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не принадлежит Hydra!', -1);", null)
                         }
                         return@Thread
                     }
                     runOnUiThread {
-                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('✅ Подпись и SHA-256 подтверждены! Запуск установщика...');", null)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⚠️ Разрешите установку для Hydra и нажмите Скачать ещё раз', 100);", null)
+                            val permIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                            isOpeningSystemPicker = true
+                            startActivity(permIntent)
+                            return@runOnUiThread
+                        }
+                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('✅ Подпись и SHA-256 подтверждены! Запуск установщика...', 100);", null)
                         val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "com.teleghost.app.fileprovider", apkFile)
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -165,11 +194,13 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                 } catch (e: Exception) {
                     val err = JSONObject.quote("❌ Ошибка обновления: " + (e.message ?: "сбой"))
                     runOnUiThread {
-                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($err);", null)
+                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($err, -1);", null)
                     }
                 }
             }.start()
         }
+
+        
 
         @JavascriptInterface
         fun openExternalUrl(url: String) {

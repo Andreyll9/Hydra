@@ -11,8 +11,8 @@ android {
         applicationId "com.teleghost.app"
         minSdk 24
         targetSdk 34
-        versionCode 380
-        versionName "3.8.0-hydra"
+        versionCode 381
+        versionName "3.8.1-hydra"
         ndk {
             abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
         }

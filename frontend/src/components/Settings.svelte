@@ -1,14 +1,15 @@
 <script>
 
     const HYDRA_GH_REPO = "Andreyll9/Hydra";
-    const HYDRA_LOCAL_VER = "3.8.0";
+    const HYDRA_LOCAL_VER = "3.8.1";
     let updateChecking = false;
     let updateStatusText = '';
     let updateDownloadUrl = '';
     let updateLatestTag = '';
     let updateExpectedSha256 = '';
+    let updateDownloadPct = -1;
     if (typeof window !== 'undefined') {
-        window.__onHydraUpdateProgress = (msg) => { updateStatusText = msg; };
+        window.__onHydraUpdateProgress = (msg, pct) => { updateStatusText = msg; if (typeof pct === 'number') updateDownloadPct = pct; };
     }
 
     function compareSemver(a, b) {
@@ -814,7 +815,7 @@
                                 <img src="/icon.png" alt="Hydra" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
                             </div>
                             <h2 class="about-title">Hydra</h2>
-                            <p class="about-version">Version {aboutInfo.app_version || '3.8.0-hydra'}</p>
+                            <p class="about-version">Version {aboutInfo.app_version || '3.8.1-hydra'}</p>
 
         <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
             <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">
@@ -823,6 +824,11 @@
             {#if updateStatusText}
                 <div style="font-size: 12px; color: {updateDownloadUrl ? '#34D399' : '#9CA3AF'}; font-weight: 600; text-align: center;">
                     {updateStatusText}
+                </div>
+            {/if}
+            {#if updateDownloadPct >= 0 && updateDownloadPct <= 100}
+                <div style="width: 82%; max-width: 260px; height: 6px; background: rgba(255,255,255,0.12); border-radius: 100px; overflow: hidden;">
+                    <div style="width: {updateDownloadPct}%; height: 100%; background: linear-gradient(90deg, #3B82F6, #10B981); transition: width 0.2s;"></div>
                 </div>
             {/if}
             {#if updateDownloadUrl}
