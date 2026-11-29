@@ -510,7 +510,7 @@ jobs:
               )
 
               # Переменные и логика пересылки + глобальный баннер звонка
-              fwd_js = """
+              fwd_js = r"""
               let forwardModalMsg = null;
               let globalActiveCallBanner = null;
               if (typeof window !== 'undefined') {
