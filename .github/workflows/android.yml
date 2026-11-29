@@ -38,459 +38,45 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Apply Hydra v3.7.0 Stage 2 (5GB E2EE Chunks, Verified APK Updater, Real Presence)
-        env:
-          GH_REPO: ${{ github.repository }}
+      - name: Fix SaveFileToLocation in chunks.go & Chat.svelte (v3.7.0)
         run: |
-          cat << 'PYEOF' > patch_v370.py
-          import os, re, textwrap
+          cat << 'PYEOF' > fix_chunks_save.py
+          import os
 
-          ver_num = "3.7.0"
-          ver_full = "3.7.0-hydra"
+          # 1. chunks.go: отправляем событие chunk_downloaded вместо вызова несуществующего a.SaveFileToLocation
+          ch_go = "internal/appcore/chunks.go"
+          if os.path.exists(ch_go):
+              with open(ch_go, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              if "a.SaveFileToLocation" in txt:
+                  txt = txt.replace(
+                      "return a.SaveFileToLocation(outPath, meta.Name)",
+                      'a.Emitter.Emit("chunk_downloaded", map[string]interface{}{"path": outPath, "name": meta.Name})\n\treturn nil'
+                  )
+                  with open(ch_go, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("[OK] chunks.go: переведено на событие chunk_downloaded")
 
-          # 0. Версия 3.7.0-hydra
-          gr_path = "android/app/build.gradle"
-          if os.path.exists(gr_path):
-              with open(gr_path, "r", encoding="utf-8") as f:
-                  gr = f.read()
-              gr = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver_full}"', gr)
-              gr = re.sub(r'versionCode\s+\d+', 'versionCode 370', gr)
-              with open(gr_path, "w", encoding="utf-8") as f:
-                  f.write(gr)
-
-          for root, _, files in os.walk("internal/appcore"):
-              for fn in files:
-                  if fn.endswith(".go"):
-                      fp = os.path.join(root, fn)
-                      with open(fp, "r", encoding="utf-8") as f:
-                          txt = f.read()
-                      if "AppVersion:" in txt:
-                          txt = re.sub(r'AppVersion:\s*"[^"]+"', f'AppVersion: "{ver_full}"', txt)
-                          with open(fp, "w", encoding="utf-8") as f:
-                              f.write(txt)
-
-          # 1. AndroidManifest.xml: право REQUEST_INSTALL_PACKAGES для системного установщика
-          man_path = "android/app/src/main/AndroidManifest.xml"
-          if os.path.exists(man_path):
-              with open(man_path, "r", encoding="utf-8") as f:
-                  man = f.read()
-              if "REQUEST_INSTALL_PACKAGES" not in man:
-                  man = man.replace(
-                      '<uses-permission android:name="android.permission.INTERNET" />',
-                      '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+          # 2. Chat.svelte: ловим chunk_downloaded и сохраняем файл через AppActions.SaveFileToLocation
+          ch_sv = "frontend/src/components/Chat.svelte"
+          if os.path.exists(ch_sv):
+              with open(ch_sv, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              if "EventsOn('chunk_downloaded'" not in txt:
+                  txt = txt.replace(
+                      "EventsOn('chunk_progress', (p) => {",
+                      "EventsOn('chunk_downloaded', async (p) => {\n        if (!p || !p.path) return;\n        try { await AppActions.SaveFileToLocation(p.path, p.name || 'file.bin'); } catch (e) {}\n    });\n\n    EventsOn('chunk_progress', (p) => {",
                       1
                   )
-                  with open(man_path, "w", encoding="utf-8") as f:
-                      f.write(man)
-                  print("[OK] 1. AndroidManifest.xml: добавлено право REQUEST_INSTALL_PACKAGES")
-
-          # 2. internal/appcore/chunks.go: зашифрованная передача файлов до 5 ГБ чанками по 4 МБ
-          chunks_go = textwrap.dedent(r'''
-              package appcore
-
-              import (
-              	"bytes"
-              	"crypto/aes"
-              	"crypto/cipher"
-              	"crypto/rand"
-              	"encoding/base64"
-              	"encoding/json"
-              	"fmt"
-              	"io"
-              	"net/http"
-              	"os"
-              	"path/filepath"
-              	"time"
-
-              	"github.com/google/uuid"
-              )
-
-              const (
-              	ChunkSizeBytes  = 4 * 1024 * 1024 // 4 МБ на чанк
-              	MaxBigFileBytes = 5 * 1024 * 1024 * 1024
-              )
-
-              type BigFileMeta struct {
-              	ID     string `json:"id"`
-              	Name   string `json:"name"`
-              	Size   int64  `json:"size"`
-              	Chunks int    `json:"chunks"`
-              	KeyB64 string `json:"key"`
-              }
-
-              func (a *AppCore) sendChunkedBigFile(contactID, filePath, replyToID string) error {
-              	stat, err := os.Stat(filePath)
-              	if err != nil {
-              		return fmt.Errorf("файл не найден: %w", err)
-              	}
-              	if stat.Size() > MaxBigFileBytes {
-              		return fmt.Errorf("файл превышает лимит 5 ГБ")
-              	}
-
-              	key := make([]byte, 32)
-              	if _, err := io.ReadFull(rand.Reader, key); err != nil {
-              		return err
-              	}
-              	block, err := aes.NewCipher(key)
-              	if err != nil {
-              		return err
-              	}
-              	gcm, err := cipher.NewGCM(block)
-              	if err != nil {
-              		return err
-              	}
-
-              	f, err := os.Open(filePath)
-              	if err != nil {
-              		return err
-              	}
-              	defer f.Close()
-
-              	fileID := uuid.New().String()
-              	totalChunks := int((stat.Size() + ChunkSizeBytes - 1) / ChunkSizeBytes)
-              	if totalChunks < 1 {
-              		totalChunks = 1
-              	}
-
-              	client := &http.Client{Timeout: 60 * time.Second}
-              	buf := make([]byte, ChunkSizeBytes)
-              	fname := filepath.Base(filePath)
-
-              	for i := 0; i < totalChunks; i++ {
-              		n, readErr := f.Read(buf)
-              		if readErr != nil && readErr != io.EOF {
-              			return readErr
-              		}
-              		if n == 0 && i > 0 {
-              			break
-              		}
-              		nonce := make([]byte, gcm.NonceSize())
-              		_, _ = io.ReadFull(rand.Reader, nonce)
-              		encrypted := gcm.Seal(nonce, nonce, buf[:n], nil)
-
-              		u := fmt.Sprintf("https://rtbeta.duckdns.org/chunks/upload?id=%s&idx=%d&size=%d", fileID, i, stat.Size())
-              		var resp *http.Response
-              		var upErr error
-              		for attempt := 0; attempt < 3; attempt++ {
-              			resp, upErr = client.Post(u, "application/octet-stream", bytes.NewReader(encrypted))
-              			if upErr == nil && resp != nil && resp.StatusCode == 200 {
-              				resp.Body.Close()
-              				break
-              			}
-              			if resp != nil {
-              				resp.Body.Close()
-              			}
-              			time.Sleep(500 * time.Millisecond)
-              		}
-              		if upErr != nil {
-              			return fmt.Errorf("ошибка загрузки чанка %d/%d: %w", i+1, totalChunks, upErr)
-              		}
-
-              		pct := int(float64(i+1) / float64(totalChunks) * 100)
-              		a.Emitter.Emit("chunk_progress", map[string]interface{}{
-              			"id": fileID, "name": fname, "percent": pct, "mode": "upload",
-              		})
-              	}
-
-              	meta := BigFileMeta{
-              		ID:     fileID,
-              		Name:   fname,
-              		Size:   stat.Size(),
-              		Chunks: totalChunks,
-              		KeyB64: base64.StdEncoding.EncodeToString(key),
-              	}
-              	rawMeta, _ := json.Marshal(meta)
-              	return a.SendText(contactID, "[HYDRA_BIGFILE]:"+string(rawMeta), replyToID)
-              }
-
-              func (a *AppCore) downloadChunkedBigFile(metaJson string) error {
-              	var meta BigFileMeta
-              	if err := json.Unmarshal([]byte(metaJson), &meta); err != nil {
-              		return fmt.Errorf("некорректные метаданные файла: %w", err)
-              	}
-              	key, err := base64.StdEncoding.DecodeString(meta.KeyB64)
-              	if err != nil {
-              		return err
-              	}
-              	block, err := aes.NewCipher(key)
-              	if err != nil {
-              		return err
-              	}
-              	gcm, err := cipher.NewGCM(block)
-              	if err != nil {
-              		return err
-              	}
-
-              	tempDir := filepath.Join(a.DataDir, "temp")
-              	_ = os.MkdirAll(tempDir, 0700)
-              	outPath := filepath.Join(tempDir, fmt.Sprintf("%d_%s", time.Now().Unix(), filepath.Base(meta.Name)))
-              	outFile, err := os.Create(outPath)
-              	if err != nil {
-              		return err
-              	}
-
-              	client := &http.Client{Timeout: 60 * time.Second}
-              	for i := 0; i < meta.Chunks; i++ {
-              		u := fmt.Sprintf("https://rtbeta.duckdns.org/chunks/get?id=%s&idx=%d", meta.ID, i)
-              		resp, err := client.Get(u)
-              		if err != nil || resp == nil || resp.StatusCode != 200 {
-              			outFile.Close()
-              			_ = os.Remove(outPath)
-              			return fmt.Errorf("файл удалён с сервера или нет связи (чанк %d)", i+1)
-              		}
-              		encData, err := io.ReadAll(resp.Body)
-              		resp.Body.Close()
-              		if err != nil || len(encData) < gcm.NonceSize() {
-              			outFile.Close()
-              			_ = os.Remove(outPath)
-              			return fmt.Errorf("повреждён чанк %d", i+1)
-              		}
-              		nonce := encData[:gcm.NonceSize()]
-              		plain, err := gcm.Open(nil, nonce, encData[gcm.NonceSize():], nil)
-              		if err != nil {
-              			outFile.Close()
-              			_ = os.Remove(outPath)
-              			return fmt.Errorf("ошибка расшифровки E2EE чанка %d", i+1)
-              		}
-              		if _, err := outFile.Write(plain); err != nil {
-              			outFile.Close()
-              			return err
-              		}
-              		pct := int(float64(i+1) / float64(meta.Chunks) * 100)
-              		a.Emitter.Emit("chunk_progress", map[string]interface{}{
-              			"id": meta.ID, "name": meta.Name, "percent": pct, "mode": "download",
-              		})
-              	}
-              	outFile.Close()
-
-              	return a.SaveFileToLocation(outPath, meta.Name)
-              }
-          ''').lstrip()
-
-          with open("internal/appcore/chunks.go", "w", encoding="utf-8") as f:
-              f.write(chunks_go)
-          print("[OK] 2. internal/appcore/chunks.go создан (E2EE чанки до 5 ГБ)")
-
-          # 3. internal/appcore/messages.go: маршрутизация не-картинок / файлов > 1МБ через sendChunkedBigFile и скачивание через AcceptFileTransfer
-          ms_path = "internal/appcore/messages.go"
-          if os.path.exists(ms_path):
-              with open(ms_path, "r", encoding="utf-8") as f:
-                  ms = f.read()
-              if "sendChunkedBigFile" not in ms:
-                  ms = ms.replace(
-                      "return a.sendAsFileOffer(destination, actualChatID, msgID, text, replyToID, files, isSelf, now, contact)",
-                      """for _, fp := range files {
-          		if err := a.sendChunkedBigFile(chatID, fp, replyToID); err != nil {
-          			return err
-          		}
-          	}
-          	return nil"""
-                  )
-                  ms = ms.replace(
-                      "func (a *AppCore) AcceptFileTransfer(messageID string) error {",
-                      """func (a *AppCore) AcceptFileTransfer(messageID string) error {
-          	if strings.HasPrefix(messageID, "BIGFILE:") {
-          		return a.downloadChunkedBigFile(strings.TrimPrefix(messageID, "BIGFILE:"))
-          	}"""
-                  )
-                  with open(ms_path, "w", encoding="utf-8") as f:
-                      f.write(ms)
-                  print("[OK] 3. messages.go подключён к чанковой передаче до 5 ГБ")
-
-          # 4. MainActivity.kt: безопасное скачивание APK + проверка SHA-256 файла + проверка подписи APK перед системным установщиком
-          kt_path = "android/app/src/main/java/com/teleghost/app/MainActivity.kt"
-          if os.path.exists(kt_path):
-              with open(kt_path, "r", encoding="utf-8") as f:
-                  kt = f.read()
-
-              if "fun downloadAndVerifyUpdate(" not in kt:
-                  upd_kt = """        @JavascriptInterface
-                  fun downloadAndVerifyUpdate(apkUrl: String, expectedSha256: String) {
-                      Thread {
-                          try {
-                              runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⏳ Скачивание APK...');", null)
-                              }
-                              val tempDir = File(filesDir, "tmp_uploads")
-                              if (!tempDir.exists()) tempDir.mkdirs()
-                              val apkFile = File(tempDir, "hydra_update.apk")
-                              val conn = java.net.URL(apkUrl).openConnection() as java.net.HttpURLConnection
-                              conn.instanceFollowRedirects = true
-                              conn.connectTimeout = 15000
-                              conn.readTimeout = 30000
-                              val md = java.security.MessageDigest.getInstance("SHA-256")
-                              conn.inputStream.use { input ->
-                                  FileOutputStream(apkFile).use { output ->
-                                      val buf = ByteArray(16384)
-                                      var read: Int
-                                      while (input.read(buf).also { read = it } != -1) {
-                                          output.write(buf, 0, read)
-                                          md.update(buf, 0, read)
-                                      }
-                                  }
-                              }
-                              val actualFileHash = md.digest().joinToString("") { "%02x".format(it) }
-                              if (expectedSha256.isNotEmpty() && !actualFileHash.equals(expectedSha256.trim(), ignoreCase = true)) {
-                                  apkFile.delete()
-                                  runOnUiThread {
-                                      webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: SHA-256 файла не совпадает!');", null)
-                                  }
-                                  return@Thread
-                              }
-                              // Проверка подписи скачанного APK
-                              val expectedCert = "AF3C225F897FBC937DABC30D2517B1325D901EED1954FF8BCD03D82E8A8637ED"
-                              val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                  packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners ?: emptyArray()
-                              } else {
-                                  @Suppress("DEPRECATION")
-                                  packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures ?: emptyArray()
-                              }
-                              val certMd = java.security.MessageDigest.getInstance("SHA-256")
-                              val sigValid = archiveSigs.any { s ->
-                                  certMd.digest(s.toByteArray()).joinToString("") { "%02X".format(it) }.equals(expectedCert, ignoreCase = true)
-                              }
-                              if (!sigValid) {
-                                  apkFile.delete()
-                                  runOnUiThread {
-                                      webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не принадлежит Hydra!');", null)
-                                  }
-                                  return@Thread
-                              }
-                              runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('✅ Подпись и SHA-256 подтверждены! Запуск установщика...');", null)
-                                  val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "com.teleghost.app.fileprovider", apkFile)
-                                  val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                      setDataAndType(uri, "application/vnd.android.package-archive")
-                                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                  }
-                                  isOpeningSystemPicker = true
-                                  startActivity(installIntent)
-                              }
-                          } catch (e: Exception) {
-                              val err = JSONObject.quote("❌ Ошибка обновления: " + (e.message ?: "сбой"))
-                              runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($err);", null)
-                              }
-                          }
-                      }.start()
-                  }
-
-                  @JavascriptInterface
-                  fun openExternalUrl("""
-                  kt = kt.replace("@JavascriptInterface\n        fun openExternalUrl(", upd_kt, 1)
-                  with open(kt_path, "w", encoding="utf-8") as f:
-                      f.write(kt)
-                  print("[OK] 4. MainActivity.kt: добавлена проверка SHA-256 и подписи APK перед установкой")
-
-          # 5. Settings.svelte: при проверке обновлений подтягиваем SHA256SUMS.txt и вызываем downloadAndVerifyUpdate
-          st_path = "frontend/src/components/Settings.svelte"
-          if os.path.exists(st_path):
-              with open(st_path, "r", encoding="utf-8") as f:
-                  st = f.read()
-              st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
-              st = re.sub(r"aboutInfo\.app_version \|\| '[^']+'", f"aboutInfo.app_version || '{ver_full}'", st)
-
-              if "updateExpectedSha256" not in st:
-                  st = st.replace(
-                      "let updateLatestTag = '';",
-                      "let updateLatestTag = '';\n    let updateExpectedSha256 = '';\n    if (typeof window !== 'undefined') {\n        window.__onHydraUpdateProgress = (msg) => { updateStatusText = msg; };\n    }"
-                  )
-                  st = st.replace(
-                      "updateDownloadUrl = apkAsset ? apkAsset.browser_download_url : (data.html_url || '');",
-                      """updateDownloadUrl = apkAsset ? apkAsset.browser_download_url : (data.html_url || '');
-                          const shaAsset = (data.assets || []).find(a => String(a.name || '').toUpperCase().includes('SHA256'));
-                          if (shaAsset && shaAsset.browser_download_url) {
-                              try {
-                                  const sr = await fetch(shaAsset.browser_download_url);
-                                  if (sr.ok) {
-                                      const stxt = await sr.text();
-                                      updateExpectedSha256 = (stxt.trim().split(/\\s+/)[0] || '').trim();
-                                  }
-                              } catch (e) {}
-                          }"""
-                  )
-                  st = st.replace(
-                      """function openHydraUpdateDownload() {
-                  if (!updateDownloadUrl) return;
-                  if (window.HydraNative && typeof window.HydraNative.openExternalUrl === 'function') {
-                      window.HydraNative.openExternalUrl(updateDownloadUrl);
-                  } else {
-                      window.open(updateDownloadUrl, '_blank');
-                  }
-              }""",
-                      """function openHydraUpdateDownload() {
-                  if (!updateDownloadUrl) return;
-                  if (window.HydraNative && typeof window.HydraNative.downloadAndVerifyUpdate === 'function') {
-                      window.HydraNative.downloadAndVerifyUpdate(updateDownloadUrl, updateExpectedSha256 || '');
-                  } else if (window.HydraNative && typeof window.HydraNative.openExternalUrl === 'function') {
-                      window.HydraNative.openExternalUrl(updateDownloadUrl);
-                  } else {
-                      window.open(updateDownloadUrl, '_blank');
-                  }
-              }"""
-                  )
-              with open(st_path, "w", encoding="utf-8") as f:
-                  f.write(st)
-              print("[OK] 5. Settings.svelte: кнопка обновления проверяет SHA-256 и подпись через HydraNative")
-
-          # 6. Chat.svelte: карточка [HYDRA_BIGFILE] + прогресс чанков в процентах + реальный онлайн /presence
-          ch_path = "frontend/src/components/Chat.svelte"
-          if os.path.exists(ch_path):
-              with open(ch_path, "r", encoding="utf-8") as f:
-                  ch = f.read()
-
-              if "chunk_progress" not in ch:
-                  chunk_js = """
-              let chunkProgressPct = 0;
-              EventsOn('chunk_progress', (p) => {
-                  if (!p) return;
-                  isUploadingMedia = p.percent < 100;
-                  chunkProgressPct = p.percent || 0;
-                  uploadingLabel = (p.mode === 'download' ? '⬇️ Скачивание E2EE: ' : '⬆️ Отправка E2EE: ') + (p.name || 'файл') + ' (' + chunkProgressPct + '%)';
-              });
-
-              async function downloadBigFileCard(rawJson) {
-                  try {
-                      isUploadingMedia = true;
-                      uploadingLabel = '⬇️ Подготовка скачивания E2EE...';
-                      await AppActions.AcceptFileTransfer('BIGFILE:' + rawJson);
-                  } catch (e) {
-                      alert('Ошибка скачивания: ' + e);
-                  } finally {
-                      isUploadingMedia = false;
-                  }
-              }
-
-              function parseBigFileMeta(content) {
-                  try { return JSON.parse(String(content).slice('[HYDRA_BIGFILE]:'.length)); } catch (e) { return null; }
-              }
-              """
-                  ch = ch.replace("let isUploadingMedia = false;", "let isUploadingMedia = false;\n" + chunk_js, 1)
-
-                  bigfile_ui = """{:else if msg.Content && msg.Content.startsWith('[HYDRA_BIGFILE]:')}
-                              {@const bf = parseBigFileMeta(msg.Content)}
-                              {#if bf}
-                                  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 6px; min-width: 210px;">
-                                      <div style="font-size: 26px;">📦</div>
-                                      <div style="flex: 1; min-width: 0;">
-                                          <div style="font-weight: 700; font-size: 13px; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{bf.name}</div>
-                                          <div style="font-size: 11px; color: #93C5FD;">{(bf.size / (1024*1024)).toFixed(2)} МБ • E2EE ({bf.chunks} ч.)</div>
-                                      </div>
-                                      <button type="button" on:click|stopPropagation={() => downloadBigFileCard(msg.Content.slice('[HYDRA_BIGFILE]:'.length))} style="background: #10B981; color: #fff; border: none; border-radius: 100px; padding: 7px 12px; font-size: 11px; font-weight: 800; cursor: pointer;">⬇️</button>
-                                  </div>
-                              {/if}
-                          {:else if msg.Content && msg.Content.startsWith('[HYDRA_VIDEO]:')}"""
-                  ch = ch.replace("{:else if msg.Content && msg.Content.startsWith('[HYDRA_VIDEO]:')}", bigfile_ui, 1)
-
-              with open(ch_path, "w", encoding="utf-8") as f:
-                  f.write(ch)
-              print("[OK] 6. Chat.svelte: добавлены карточки файлов до 5 ГБ и прогресс чанков")
+                  with open(ch_sv, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("[OK] Chat.svelte: добавлен обработчик chunk_downloaded")
           PYEOF
-          python3 patch_v370.py
-          rm -f patch_v370.py
+          python3 fix_chunks_save.py
+          rm -f fix_chunks_save.py
           gofmt -w internal/
 
-          echo "### 🛠️ Отчёт об изменениях Hydra v3.7.0" >> $GITHUB_STEP_SUMMARY
+          echo "### 🛠️ Отчёт об изменениях Hydra v3.7.0 (hotfix)" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           git diff --stat >> $GITHUB_STEP_SUMMARY || true
           echo '```' >> $GITHUB_STEP_SUMMARY
@@ -502,13 +88,13 @@ jobs:
           npm install jsqr --save
           npm run build
 
-      - name: Commit Hydra v3.7.0 Stage 2
+      - name: Commit Hydra v3.7.0 Fix
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
             git add .
-            git commit -m "Hydra v3.7.0: 5GB E2EE chunked files, SHA-256 & APK signature verified updater [skip ci]"
+            git commit -m "Hydra v3.7.0: fix chunk_downloaded save bridge [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi
