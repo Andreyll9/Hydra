@@ -701,17 +701,7 @@ func (a *AppCore) ConnectToI2P() {
 	}
 	a.SetNetworkStatus(StatusOnline)
 	go a.StartVPSRelayLoop()
-	go func() {
-		for {
-			select {
-			case <-a.Ctx.Done():
-				return
-			default:
-				_ = a.GetAppAboutInfo()
-				time.Sleep(10 * time.Second)
-			}
-		}
-	}()
+	// Фоновый 10-секундный пинг отключён для экономии батареи
 }
 
 // formatAvatarURL преобразует локальный путь в URL для фронтенда для текущего пользователя
@@ -1396,6 +1386,6 @@ func (a *AppCore) StartVPSRelayLoop() {
 				}
 			}
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(25 * time.Second)
 	}
 }

@@ -1,7 +1,7 @@
 <script>
 
     const HYDRA_GH_REPO = "Andreyll9/Hydra";
-    const HYDRA_LOCAL_VER = "3.5.0";
+    const HYDRA_LOCAL_VER = "3.6.0";
     let updateChecking = false;
     let updateStatusText = '';
     let updateDownloadUrl = '';
@@ -299,6 +299,11 @@
     }
     
     let hideLastSeenEnabled = localStorage.getItem('hydra_hide_last_seen') === '1';
+    let sendReadReceiptsEnabled = localStorage.getItem('hydra_send_read_receipts') !== '0';
+    function toggleSendReadReceipts() {
+        sendReadReceiptsEnabled = !sendReadReceiptsEnabled;
+        localStorage.setItem('hydra_send_read_receipts', sendReadReceiptsEnabled ? '1' : '0');
+    }
     let hideNearbyWifiEnabled = localStorage.getItem('hydra_hide_nearby_wifi') === '1';
 
     function toggleHideLastSeen() {
@@ -691,6 +696,16 @@
             </div>
         </div>
 
+                <div class="settings-card" style="margin-top: 14px; padding: 16px; background: #1A1C20; border-radius: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                <div>
+                    <div style="font-weight: 700; color: #E5E7EB; font-size: 15px;">🔵 Отправлять отметку о прочтении</div>
+                    <div style="font-size: 12px; color: #9CA3AF; margin-top: 4px;">Отключите для дополнительной приватности и экономии батареи</div>
+                </div>
+                <input type="checkbox" checked={sendReadReceiptsEnabled} on:change={toggleSendReadReceipts} style="width: 22px; height: 22px; accent-color: #1D4ED8; flex-shrink: 0;" />
+            </div>
+        </div>
+
         <div class="settings-card" style="margin-top: 14px; padding: 16px; background: #1A1C20; border-radius: 24px;">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                 <div>
@@ -807,7 +822,7 @@
                                 <img src="/icon.png" alt="Hydra" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
                             </div>
                             <h2 class="about-title">Hydra</h2>
-                            <p class="about-version">Version {aboutInfo.app_version || '3.5.0-hydra'}</p>
+                            <p class="about-version">Version {aboutInfo.app_version || '3.6.0-hydra'}</p>
 
         <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
             <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">

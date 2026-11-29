@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity(), mobile.PlatformBridge {
     private var isOpeningSystemPicker = false
     private var pausedAtMs: Long = 0L
     private var isCallActive = false
+    private var activeRingtone: android.media.Ringtone? = null
     private var isBiometricPromptOpen = false
     private var pendingCameraFilePath: String? = null
 
@@ -109,6 +110,42 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                 } catch (e: Exception) {
                     pushNativeLog("UPD-ERR", "Не удалось открыть ссылку: ${e.message}")
                 }
+            }
+        }
+
+                @JavascriptInterface
+        fun playIncomingSound(kind: String) {
+            runOnUiThread {
+                try {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    if (am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL) return@runOnUiThread
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                        if (nm.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL) return@runOnUiThread
+                    }
+                    activeRingtone?.stop()
+                    val uri = if (kind == "call") {
+                        android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                    } else {
+                        android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+                    }
+                    val r = android.media.RingtoneManager.getRingtone(applicationContext, uri)
+                    if (kind == "call") {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) r.isLooping = true
+                        activeRingtone = r
+                    }
+                    r.play()
+                } catch (_: Exception) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun stopRingtone() {
+            runOnUiThread {
+                try {
+                    activeRingtone?.stop()
+                    activeRingtone = null
+                } catch (_: Exception) {}
             }
         }
 
@@ -849,6 +886,10 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
         }
         val awayMs = if (pausedAtMs > 0L) (System.currentTimeMillis() - pausedAtMs) else 0L
         pausedAtMs = 0L
+        if (isCallActive) {
+            webView.evaluateJavascript("if(window.__setHydraBlur) window.__setHydraBlur(false);", null)
+            return
+        }
         if (awayMs >= 30000L) {
             pushNativeLog("LIFECYCLE", "Отсутствие ${awayMs / 1000} сек (>= 30с) — запрос разблокировки!")
             webView.evaluateJavascript("if(window.__lockHydraNow) window.__lockHydraNow(); if(window.__onHydraAppResume) window.__onHydraAppResume();", null)

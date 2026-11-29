@@ -167,6 +167,50 @@
     // === ЭТАП 4: СТОРИС НА 24 ЧАСА (ФОТО + ЖИВОЕ ВИДЕО С КАМЕРЫ) ===
     let hydraStories = [];
     let activeStoryModal = null;
+
+    function safeSaveStories(list) {
+        let arr = [...list];
+        while (arr.length > 0) {
+            try {
+                localStorage.setItem('hydra_stories_v1', JSON.stringify(arr));
+                return arr;
+            } catch (e) {
+                arr.pop(); // удаляем самую старую историю при нехватке памяти
+            }
+        }
+        return arr;
+    }
+
+    $: groupedStories = Object.values((hydraStories || []).reduce((acc, st) => {
+        const key = st.author || 'Контакт';
+        if (!acc[key]) acc[key] = { author: key, items: [], hasUnseen: false, latest: st };
+        acc[key].items.push(st);
+        if (!st.seen) acc[key].hasUnseen = true;
+        return acc;
+    }, {}));
+
+    let activeStoryGroup = null;
+    let activeStorySlideIdx = 0;
+
+    function openStoryGroup(grp) {
+        if (!grp || !grp.items || grp.items.length === 0) return;
+        activeStoryGroup = grp;
+        activeStorySlideIdx = 0;
+        openHydraStory(grp.items[0]);
+    }
+
+    function nextStorySlide(dir = 1) {
+        if (!activeStoryGroup) return;
+        const nextIdx = activeStorySlideIdx + dir;
+        if (nextIdx >= 0 && nextIdx < activeStoryGroup.items.length) {
+            activeStorySlideIdx = nextIdx;
+            openHydraStory(activeStoryGroup.items[nextIdx]);
+        } else {
+            activeStoryModal = null;
+            activeStoryGroup = null;
+        }
+    }
+    
     let storiesCollapsed = localStorage.getItem('hydra_stories_collapsed') === '1';
     function toggleStoriesBar() {
         storiesCollapsed = !storiesCollapsed;
@@ -190,7 +234,7 @@
             const raw = JSON.parse(localStorage.getItem('hydra_stories_v1') || '[]');
             const now = Date.now();
             hydraStories = raw.filter(s => (now - s.createdAt) < 86400000);
-            localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+            hydraStories = safeSaveStories(hydraStories);
         } catch (e) {
             hydraStories = [];
         }
@@ -200,7 +244,7 @@
     EventsOn('remote_story_deleted', (stId) => {
         if (!stId) return;
         hydraStories = hydraStories.filter(s => s.id !== stId);
-        localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+        hydraStories = safeSaveStories(hydraStories);
         if (activeStoryModal && activeStoryModal.id === stId) activeStoryModal = null;
     });
 
@@ -212,7 +256,7 @@
             loadHydraStories();
             if (!hydraStories.some(s => s.id === stObj.id)) {
                 hydraStories = [stObj, ...hydraStories];
-                localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+                hydraStories = safeSaveStories(hydraStories);
             }
         } catch (e) {}
     });
@@ -371,7 +415,7 @@
             openViews: [],
             anonViews: 0
         }, ...hydraStories];
-        localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+        hydraStories = safeSaveStories(hydraStories);
         const publishedStory = hydraStories[0];
         (contacts || []).forEach(c => {
             if (c && c.ID && !c.IsFavorites && !String(c.Nickname || '').startsWith('👥') && !String(c.Nickname || '').startsWith('📢')) {
@@ -393,7 +437,7 @@
         const target = hydraStories.find(s => s.id === stId);
         const isMine = target && target.author === 'Моя история';
         hydraStories = hydraStories.filter(s => s.id !== stId);
-        localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+        hydraStories = safeSaveStories(hydraStories);
         activeStoryModal = null;
         if (isMine) {
             (contacts || []).forEach(c => {
@@ -413,9 +457,9 @@
             if (!st.openViews) st.openViews = [];
             if (!st.openViews.includes('Вы (Открыто)')) st.openViews.push('Вы (Открыто)');
         }
-        localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+        hydraStories = safeSaveStories(hydraStories);
         st.seen = true;
-        localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));
+        hydraStories = safeSaveStories(hydraStories);
         activeStoryModal = st;
     }
 
@@ -742,9 +786,9 @@
         {#if storiesCollapsed}
             <div style="display: flex; gap: 8px; padding: 4px 16px 10px; overflow-x: auto; border-bottom: 1px solid rgba(255,255,255,0.06); align-items: center; flex-shrink: 0;">
                 <button type="button" on:click={() => showCreateStoryModal = true} style="padding: 4px 10px; border-radius: 100px; background: #1E1F22; border: 1px dashed #8AB4F8; color: #8AB4F8; font-size: 11px; font-weight: 700; white-space: nowrap;">+ История</button>
-                {#each hydraStories as st}
-                    <button type="button" on:click={() => openHydraStory(st)} class:story-nick-pulse={!st.seen} style="padding: 4px 10px; border-radius: 100px; background: #1E1F22; border: 1px solid {!st.seen ? '#10B981' : 'rgba(255,255,255,0.1)'}; color: {!st.seen ? '#34D399' : '#E5E7EB'}; font-size: 11px; font-weight: 700; white-space: nowrap;">
-                        {st.author}
+                {#each groupedStories as grp}
+                    <button type="button" on:click={() => openStoryGroup(grp)} class:story-nick-pulse={grp.hasUnseen} style="padding: 4px 10px; border-radius: 100px; background: #1E1F22; border: 1px solid {grp.hasUnseen ? '#10B981' : 'rgba(255,255,255,0.1)'}; color: {grp.hasUnseen ? '#34D399' : '#E5E7EB'}; font-size: 11px; font-weight: 700; white-space: nowrap;">
+                        {grp.author} {grp.items.length > 1 ? `(${grp.items.length})` : ''}
                     </button>
                 {/each}
             </div>
@@ -915,14 +959,15 @@
         <!-- Шапка Сторис с кнопками Удалить и Закрыть -->
         <div style="position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; padding-top: calc(16px + env(safe-area-inset-top, 12px)); background: linear-gradient(to bottom, rgba(0,0,0,0.65), transparent);">
             <div>
-                <div style="font-weight: 700; color: #fff; font-size: 16px;">{activeStoryModal.author}</div>
+                <div style="font-weight: 700; color: #fff; font-size: 16px;">{activeStoryModal.author} {activeStoryGroup && activeStoryGroup.items.length > 1 ? `(${activeStorySlideIdx + 1}/${activeStoryGroup.items.length})` : ""}</div>
                 <div style="font-size: 12px; color: #60A5FA;">⏱ 24ч • {storyPaused ? '⏸ Пауза (нажмите для пуска)' : '▶️ Идёт показ'}</div>
             </div>
             <div style="display: flex; gap: 10px; align-items: center;">
                 <button type="button" on:click|stopPropagation={() => deleteCurrentStory(activeStoryModal.id)} style="background: rgba(239,68,68,0.25); color: #FCA5A5; border: 1px solid rgba(239,68,68,0.4); border-radius: 100px; padding: 8px 14px; font-size: 12px; font-weight: 700; cursor: pointer;">
                     🗑️ Удалить
                 </button>
-                <button type="button" on:click={() => activeStoryModal = null} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 38px; height: 38px; font-size: 16px; cursor: pointer;">✕</button>
+                {#if activeStoryGroup && activeStoryGroup.items.length > 1}<button type="button" on:click|stopPropagation={() => nextStorySlide(-1)} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 34px; height: 34px;">‹</button><button type="button" on:click|stopPropagation={() => nextStorySlide(1)} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 34px; height: 34px;">›</button>{/if}
+                <button type="button" on:click={() => { activeStoryModal = null; activeStoryGroup = null; }} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 38px; height: 38px; font-size: 16px; cursor: pointer;">✕</button>
             </div>
         </div>
 

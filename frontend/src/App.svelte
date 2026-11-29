@@ -91,6 +91,33 @@
   let messageContextMenu = { show: false, x: 0, y: 0, message: null };
   
     let showFolderAddList = false;
+
+    let forwardModalMsg = null;
+    let globalActiveCallBanner = null;
+    if (typeof window !== 'undefined') {
+        window.addEventListener('hydra-call-banner', () => {
+            globalActiveCallBanner = window.__hydraActiveCall || null;
+        });
+    }
+
+    async function executeForwardMessage(targetContact) {
+        if (!forwardModalMsg || !targetContact) return;
+        const isChanOrGrp = String(targetContact.Nickname || '').startsWith('👥') || String(targetContact.Nickname || '').startsWith('📢');
+        if (isChanOrGrp && localStorage.getItem('hydra_group_admins_only_' + targetContact.ID) === '1') {
+            showToast('⛔ В этой группе/канале запрещена отправка сообщений участникам', 'error');
+            return;
+        }
+        const rawText = forwardModalMsg.Content || '';
+        const payload = rawText.startsWith('[HYDRA_') ? rawText : ('↪️ Переслано:\n' + rawText);
+        try {
+            await AppActions.SendText(targetContact.ID, payload, '');
+            showToast('✅ Переслано в «' + targetContact.Nickname + '»', 'success');
+        } catch (e) {
+            showToast('Ошибка пересылки: ' + e, 'error');
+        }
+        forwardModalMsg = null;
+    }
+    
     let showFolderRemList = false;
 
     if (typeof window !== 'undefined') {
@@ -274,6 +301,7 @@
             }
             // scrollToBottom();
         }
+        if (!msg.IsOutgoing && window.HydraNative?.playIncomingSound) window.HydraNative.playIncomingSound('message');
         loadContacts(); // Update last message
     });
 
@@ -417,7 +445,7 @@
                   console.log("[App] Polled network status changed:", status);
                   networkStatus = status;
               }
-          }, 10 * 1000); // Check status every 10s
+          }, 60 * 1000); // Check status every 60s
       } catch (err) {
           console.error("[App] onLoginSuccess failed:", err);
           showToast("Ошибка при загрузке данных: " + err, 'error');
@@ -1097,6 +1125,33 @@
 <main>
     <Toasts />
 
+    {#if globalActiveCallBanner && $mobileView !== 'chat'}
+        <div on:click={() => { if (globalActiveCallBanner?.contact) selectContact(globalActiveCallBanner.contact); }} style="position: fixed; top: env(safe-area-inset-top, 0px); left: 0; right: 0; z-index: 99998; background: linear-gradient(90deg, #10B981, #059669); color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; box-shadow: 0 4px 16px rgba(0,0,0,0.45); cursor: pointer;">
+            <span>📞 Идёт звонок: {globalActiveCallBanner.nick || 'Hydra'}</span>
+            <span>Вернуться ›</span>
+        </div>
+    {/if}
+
+    {#if forwardModalMsg}
+        <div on:click={() => forwardModalMsg = null} style="position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(8,9,14,0.88); z-index: 99999; display: flex; align-items: center; justify-content: center; padding: 16px;">
+            <div on:click|stopPropagation style="background: #1A1C20; border: 1px solid rgba(59,130,246,0.35); border-radius: 24px; padding: 18px; width: 100%; max-width: 360px; max-height: 75vh; display: flex; flex-direction: column;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <h3 style="margin: 0; font-size: 16px; color: #fff;">↪️ Переслать в...</h3>
+                    <button type="button" on:click={() => forwardModalMsg = null} style="background: #28292D; color: #fff; border: none; border-radius: 50%; width: 32px; height: 32px;">✕</button>
+                </div>
+                <div style="overflow-y: auto; display: flex; flex-direction: column; gap: 8px;">
+                    {#each contacts as c}
+                        <button type="button" on:click={() => executeForwardMessage(c)} style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #121316; border: 1px solid rgba(255,255,255,0.06); border-radius: 14px; color: #E5E7EB; font-weight: 700; font-size: 14px; text-align: left; cursor: pointer;">
+                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{c.Nickname}</span>
+                            <span style="color: #60A5FA; font-size: 12px;">➤</span>
+                        </button>
+                    {/each}
+                </div>
+            </div>
+        </div>
+    {/if}
+
+
     {#if isInitializing}
         <div class="initializing-overlay animate-fade-in">
             <div class="glass-panel" style="padding: 40px; border-radius: 24px; text-align: center; border: 1px solid rgba(255,255,255,0.1); background: rgba(30,30,46,0.8); backdrop-filter: blur(20px);">
@@ -1353,6 +1408,10 @@
                     if (ta) ta.focus();
                 }, 100);
             }}>Ответить</div>
+            <div class="context-item" on:click={() => {
+                forwardModalMsg = messageContextMenu.message;
+                messageContextMenu.show = false;
+            }}>↪️ Переслать</div>
             {#if messageContextMenu.message?.Content && !messageContextMenu.message.Content.startsWith('[HYDRA_')}
                 <div class="context-item" on:click={() => {
                     AppActions.ClipboardSet(messageContextMenu.message.Content);

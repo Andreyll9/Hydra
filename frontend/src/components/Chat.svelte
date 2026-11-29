@@ -559,25 +559,27 @@
         else disappearingTimer = 0;
         if (selectedContact) {
             localStorage.setItem('hydra_ttl_' + selectedContact.ID, String(disappearingTimer));
+            localStorage.setItem('hydra_ttl_set_at_' + selectedContact.ID, String(Date.now()));
         }
     }
     if (typeof window !== 'undefined') {
         setInterval(async () => {
-            if (!disappearingTimer || disappearingTimer <= 0 || !messages || messages.length === 0) return;
+            if (!disappearingTimer || disappearingTimer <= 0 || !messages || messages.length === 0 || !selectedContact) return;
+            const setAt = Number(localStorage.getItem('hydra_ttl_set_at_' + selectedContact.ID) || 0);
             const nowMs = Date.now();
             const maxAgeMs = disappearingTimer * 1000;
             let deletedAny = false;
             for (const m of messages) {
-                if (m.Timestamp && (nowMs - m.Timestamp >= maxAgeMs)) {
+                if (m.Timestamp && m.Timestamp >= setAt && (nowMs - m.Timestamp >= maxAgeMs)) {
                     await AppActions.DeleteMessage(m.ID).catch(() => {});
                     deletedAny = true;
                 }
             }
             if (deletedAny) {
-                messages = messages.filter(m => !(m.Timestamp && (nowMs - m.Timestamp >= maxAgeMs)));
+                messages = messages.filter(m => !(m.Timestamp && m.Timestamp >= setAt && (nowMs - m.Timestamp >= maxAgeMs)));
                 dispatch('refresh');
             }
-        }, 3000);
+        }, 5000);
     }
     
     function cycleDisappearingTimer() {
@@ -641,16 +643,10 @@
         if (window.HydraNative && typeof window.HydraNative.openNativeCamera === 'function') {
             window.__onNativeCameraPhoto = async (filePath) => {
                 if (!filePath || !selectedContact) return;
-                isUploadingMedia = true;
-                uploadingLabel = 'Шифрование фото E2EE...';
                 try {
-                    await AppActions.SendFileMessage(selectedContact.ID, '', '', [filePath], false);
-                    dispatch('refresh');
-                } catch (e) {
-                    alert('Ошибка отправки фото: ' + e);
-                } finally {
-                    isUploadingMedia = false;
-                }
+                    const b64 = await AppActions.GetFileBase64(filePath);
+                    if (b64) openPhotoRotateEditor('data:image/jpeg;base64,' + b64);
+                } catch (e) {}
             };
             window.HydraNative.openNativeCamera();
         } else {
@@ -680,6 +676,55 @@
             attachCamStream = null;
         }
         showAttachSheet = false;
+    }
+    
+    
+    let pendingRotatePhotoUrl = '';
+    let pendingPhotoRotation = 0;
+    let pendingPhotoFlipX = false;
+
+    function openPhotoRotateEditor(dataUrl) {
+        pendingRotatePhotoUrl = dataUrl;
+        pendingPhotoRotation = 0;
+        pendingPhotoFlipX = false;
+    }
+
+    async function confirmSendRotatedPhoto() {
+        if (!pendingRotatePhotoUrl || !selectedContact) return;
+        const srcUrl = pendingRotatePhotoUrl;
+        const rot = pendingPhotoRotation;
+        const flipX = pendingPhotoFlipX;
+        pendingRotatePhotoUrl = '';
+        isUploadingMedia = true;
+        uploadingLabel = 'Обработка и шифрование фото E2EE...';
+        try {
+            const finalUrl = await new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    const swap = (rot % 180 !== 0);
+                    canvas.width = swap ? img.height : img.width;
+                    canvas.height = swap ? img.width : img.height;
+                    const ctx = canvas.getContext('2d');
+                    ctx.translate(canvas.width / 2, canvas.height / 2);
+                    ctx.rotate((rot * Math.PI) / 180);
+                    if (flipX) ctx.scale(-1, 1);
+                    ctx.drawImage(img, -img.width / 2, -img.height / 2);
+                    resolve(canvas.toDataURL('image/jpeg', 0.88));
+                };
+                img.onerror = () => resolve(srcUrl);
+                img.src = srcUrl;
+            });
+            const tmpPath = await AppActions.SaveTempImage(finalUrl, 'photo_' + Date.now() + '.jpg');
+            if (tmpPath) {
+                await AppActions.SendFileMessage(selectedContact.ID, '', '', [tmpPath], false);
+                dispatch('refresh');
+            }
+        } catch (e) {
+            alert('Ошибка отправки фото: ' + e);
+        } finally {
+            isUploadingMedia = false;
+        }
     }
     
     let showPhotoCamModal = false;
@@ -885,7 +930,7 @@
     });
 
     $: if (selectedContact && !selectedContact.IsFavorites && !String(selectedContact.Nickname || '').startsWith('👥') && !String(selectedContact.Nickname || '').startsWith('📢')) {
-        AppActions.SendText(selectedContact.ID, '[HYDRA_READ_ACK]:1', '').catch(() => {});
+        if (localStorage.getItem('hydra_send_read_receipts') !== '0') AppActions.SendText(selectedContact.ID, '[HYDRA_READ_ACK]:1', '').catch(() => {});
     }
     
 
@@ -1080,6 +1125,7 @@
             await new Promise(r => setTimeout(r, 600));
             const ansJson = JSON.stringify(hydraPeerConn.localDescription);
             await AppActions.SendText(selectedContact.ID, '[HYDRA_CALL_ANSWER]:' + btoa(unescape(encodeURIComponent(ansJson))), '');
+            if (window.HydraNative?.stopRingtone) window.HydraNative.stopRingtone();
             incomingCallOffer = null;
             callConnected = true;
             callStatusText = '🟢 Разговор идёт (E2EE Audio активно)';
@@ -1090,6 +1136,7 @@
 
     async function endHydraCall(notifyPeer = true) {
         clearTimeout(callRingTimeout);
+        if (window.HydraNative?.stopRingtone) window.HydraNative.stopRingtone();
         if (notifyPeer && selectedContact) {
             const tag = (incomingCallOffer && !callConnected) ? '[HYDRA_CALL_MISSED]:Вызов отклонён' : '[HYDRA_CALL_END]:Звонок завершён';
             await AppActions.SendText(selectedContact.ID, tag, '').catch(() => {});
@@ -1122,6 +1169,7 @@
             activeCallModal = true;
             callConnected = false;
             callStatusText = '📲 Входящий вызов от ' + (sig.nick || selectedContact?.Nickname || 'контакта');
+            if (window.HydraNative?.playIncomingSound) window.HydraNative.playIncomingSound('call');
         } else if (c.startsWith('[HYDRA_CALL_ANSWER]:') && hydraPeerConn) {
             try {
                 const b64 = c.slice('[HYDRA_CALL_ANSWER]:'.length);
@@ -1996,7 +2044,7 @@
             <button type="button" on:click={closeInAppPhotoCamera} style="width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.15); color: #fff; border: none; font-size: 18px;">✕</button>
             <button type="button" on:click={() => openInAppPhotoCamera(true)} style="width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.15); color: #fff; border: none; font-size: 18px;">🔄</button>
         </div>
-        <video bind:this={photoCamVideoEl} autoplay playsinline muted style="flex: 1; width: 100%; object-fit: cover;"></video>
+        <video bind:this={photoCamVideoEl} autoplay playsinline muted style="flex: 1; width: 100%; object-fit: cover; transform: {photoCamFacing === 'user' ? 'scaleX(-1)' : 'none'};"></video>
         <div style="padding: 24px; display: flex; justify-content: center; background: rgba(0,0,0,0.6);">
             <button type="button" on:click={snapAndSendInAppPhoto} style="width: 72px; height: 72px; border-radius: 50%; background: #fff; border: 5px solid #3B82F6; cursor: pointer;"></button>
         </div>
@@ -2029,6 +2077,24 @@
                 </div>
             </div>
         </div>
+    </div>
+{/if}
+
+
+{#if pendingRotatePhotoUrl}
+    <div style="position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(8,10,16,0.96); z-index: 99999; display: flex; flex-direction: column; padding: 16px; padding-top: calc(16px + env(safe-area-inset-top, 12px));">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <span style="font-weight: 800; color: #E5E7EB; font-size: 16px;">🖼️ Предпросмотр и ориентация</span>
+            <button type="button" on:click={() => pendingRotatePhotoUrl = ''} style="width: 38px; height: 38px; border-radius: 50%; background: #22252A; color: #fff; border: none; font-size: 16px;">✕</button>
+        </div>
+        <div style="flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img src={pendingRotatePhotoUrl} alt="preview" style="max-width: 90%; max-height: 65vh; object-fit: contain; border-radius: 16px; transform: rotate({pendingPhotoRotation}deg) scaleX({pendingPhotoFlipX ? -1 : 1}); transition: transform 0.2s;" />
+        </div>
+        <div style="display: flex; justify-content: center; gap: 12px; padding: 16px 0;">
+            <button type="button" on:click={() => pendingPhotoRotation = (pendingPhotoRotation + 90) % 360} style="padding: 10px 16px; border-radius: 100px; background: #1E293B; color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); font-weight: 700; font-size: 13px;">🔄 Повернуть 90°</button>
+            <button type="button" on:click={() => pendingPhotoFlipX = !pendingPhotoFlipX} style="padding: 10px 16px; border-radius: 100px; background: #1E293B; color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); font-weight: 700; font-size: 13px;">↔️ Отразить</button>
+        </div>
+        <button type="button" on:click={confirmSendRotatedPhoto} style="width: 100%; padding: 14px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-weight: 800; font-size: 15px;">➤ Отправить фото</button>
     </div>
 {/if}
 
