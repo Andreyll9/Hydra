@@ -1,7 +1,7 @@
 <script>
 
     const HYDRA_GH_REPO = "Andreyll9/Hydra";
-    const HYDRA_LOCAL_VER = "3.7.1";
+    const HYDRA_LOCAL_VER = "3.8.0";
     let updateChecking = false;
     let updateStatusText = '';
     let updateDownloadUrl = '';
@@ -100,30 +100,6 @@
     export let onClose;
     export let onShowSeed;
     export let onCheckUpdates;
-
-    async function onExportReseed() {
-        try {
-            await Api.ExportReseed();
-            // На мобилке откроется Share Sheet, на десктопе папка.
-        } catch (e) {
-            console.error(e);
-            alert('Ошибка экспорта: ' + e);
-        }
-    }
-
-    async function onImportReseed() {
-        try {
-            // SelectFiles returns array of strings
-            const files = await Api.SelectFiles();
-            if (files && files.length > 0) {
-                await Api.ImportReseed(files[0]);
-                alert("Данные сети загружены. Ожидайте подключения...");
-            }
-        } catch (e) {
-            console.error(e);
-            alert('Ошибка импорта: ' + e);
-        }
-    }
 
     let pingStatusText = '';
     let isPingingServer = false;
@@ -838,7 +814,7 @@
                                 <img src="/icon.png" alt="Hydra" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
                             </div>
                             <h2 class="about-title">Hydra</h2>
-                            <p class="about-version">Version {aboutInfo.app_version || '3.7.1-hydra'}</p>
+                            <p class="about-version">Version {aboutInfo.app_version || '3.8.0-hydra'}</p>
 
         <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
             <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">

@@ -674,34 +674,18 @@ func (a *AppCore) InitUserRepository(userID string) error {
 // ConnectToI2P подключается к I2P сети.
 func (a *AppCore) ConnectToI2P() {
 	a.SetNetworkStatus(StatusConnecting)
-	if a.Repo != nil && a.Identity != nil {
+	if a.Identity != nil && a.Identity.Keys != nil {
 		dest := a.Identity.Keys.PublicKeyBase64
 		router.SetGlobalPrivateKey(a.Identity.Keys.SigningPrivateKey)
-		if user, _ := a.Repo.GetMyProfile(a.Ctx); user != nil {
-			user.I2PAddress = dest
-			_ = a.Repo.SaveUser(a.Ctx, user)
+		if a.Repo != nil {
+			if user, _ := a.Repo.GetMyProfile(a.Ctx); user != nil {
+				user.I2PAddress = dest
+				_ = a.Repo.SaveUser(a.Ctx, user)
+			}
 		}
-	}
-	if a.Router == nil {
-		a.Router = router.NewSAMRouter(nil)
-	}
-	if a.Identity != nil && a.Identity.Keys != nil {
-
-		router.SetGlobalPrivateKey(a.Identity.Keys.SigningPrivateKey)
-	}
-	a.Messenger = messenger.NewService(a.Router, a.Identity.Keys, a.OnMessageReceived)
-	a.Messenger.SetAttachmentSaver(a.SaveAttachment)
-	a.Messenger.SetContactHandler(a.OnContactRequest)
-	a.Messenger.SetFileOfferHandler(a.onFileOffer)
-	a.Messenger.SetFileResponseHandler(a.onFileResponse)
-	a.Messenger.SetProfileUpdateHandler(a.onProfileUpdate)
-	a.Messenger.SetProfileRequestHandler(a.onProfileRequest)
-	if err := a.Messenger.Start(a.Ctx); err != nil {
-		log.Printf("[AppCore] Local SAM not running (%v), switching to Direct VPS Relay mode (rtbeta.duckdns.org)", err)
 	}
 	a.SetNetworkStatus(StatusOnline)
 	go a.StartVPSRelayLoop()
-	// Фоновый 10-секундный пинг отключён для экономии батареи
 }
 
 // formatAvatarURL преобразует локальный путь в URL для фронтенда для текущего пользователя

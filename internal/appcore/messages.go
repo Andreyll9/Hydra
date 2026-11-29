@@ -20,9 +20,7 @@ import (
 // SendText отправляет текстовое сообщение.
 func (a *AppCore) SendText(contactID, text, replyToID string) error {
 	isSelf := a.Identity != nil && contactID == a.Identity.Keys.UserID
-	if a.Messenger == nil && !isSelf {
-		return fmt.Errorf("not connected to I2P")
-	}
+	// Прямой режим VPS без I2P
 	if a.Repo == nil {
 		return fmt.Errorf("not logged in")
 	}
@@ -97,16 +95,8 @@ func (a *AppCore) SendText(contactID, text, replyToID string) error {
 	now := time.Now().UnixMilli()
 
 	if contactID != a.Identity.Keys.UserID {
-		if err := a.Messenger.SendTextMessageWithID(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); err != nil {
-			log.Printf("[AppCore] Direct Messenger error to %s (%v), routing via VPS E2EE Relay...", contact.Nickname, err)
-			if relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
-				return fmt.Errorf("ошибка отправки через релей: %w", relayErr)
-			}
-		} else {
-			// Дублируем в быстрый буфер VPS релея для мгновенной доставки на мобильные узлы
-			go func() {
-				_ = a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID)
-			}()
+		if relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
+			return fmt.Errorf("ошибка отправки через релей: %w", relayErr)
 		}
 	}
 
@@ -295,9 +285,7 @@ func (a *AppCore) GetUnreadCount() (int, error) {
 
 // SendFileMessage отправляет предложение о передаче файлов
 func (a *AppCore) SendFileMessage(chatID, text, replyToID string, files []string, isRaw bool) error {
-	if a.Messenger == nil {
-		return fmt.Errorf("messenger not started")
-	}
+	// Прямой режим VPS без I2P
 
 	destination, actualChatID, isSelf, contact, err := a.resolveChatDestination(chatID)
 	if err != nil {
@@ -548,7 +536,7 @@ func (a *AppCore) sendAsCompressedImages(destination, actualChatID, msgID, text,
 	}
 
 	if !isSelf {
-		if err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {
+		if a.Messenger == nil || a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments) != nil {
 			for _, fp := range files {
 				if cErr := a.sendChunkedBigFile(actualChatID, fp, replyToID); cErr != nil {
 					return cErr

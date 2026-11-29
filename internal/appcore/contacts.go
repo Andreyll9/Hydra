@@ -164,9 +164,6 @@ func (a *AppCore) AddContact(name, destination string) (*ContactInfo, error) {
 	if err := a.Repo.SaveContact(a.Ctx, contact); err != nil {
 		return nil, err
 	}
-	if a.Messenger != nil {
-		go func(dst string) { _ = a.Messenger.SendHandshake(dst) }(destination)
-	}
 	a.Emitter.Emit("contact_updated")
 	return &ContactInfo{
 		ID:         contact.ID,
