@@ -28,41 +28,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - nameКогда убрали проверку `if a.Messenger == nil && !isSelf`, переменная `isSelf` в `messages.go` осталась неиспользуемой, и Go-компилятор остановил сборку.
-
-Удаляем лишнюю строку `isSelf := ...` и дособираем `v3.8.0`. Замени `.github/workflows/android.yml` целиком и нажми **Commit changes**:
-
-```yaml
-name: Build Hydra Android (VPS Signed)
-
-on:
-  push:
-    branches: [ "main", "master" ]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  build-android:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
