@@ -19,7 +19,6 @@ import (
 
 // SendText отправляет текстовое сообщение.
 func (a *AppCore) SendText(contactID, text, replyToID string) error {
-	isSelf := a.Identity != nil && contactID == a.Identity.Keys.UserID
 	// Прямой режим VPS без I2P
 	if a.Repo == nil {
 		return fmt.Errorf("not logged in")
