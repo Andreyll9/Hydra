@@ -38,21 +38,21 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Apply Hydra v3.7.1 Audit Polish & Fixes
+      - name: Apply Hydra v3.8.0 (Remove I2P Runtime, Direct VPS Only)
         run: |
-          cat << 'PYEOF' > patch_v371.py
-          import os, re
+          cat << 'PYEOF' > patch_v380.py
+          import os, re, textwrap
 
-          ver_num = "3.7.1"
-          ver_full = "3.7.1-hydra"
+          ver_num = "3.8.0"
+          ver_full = "3.8.0-hydra"
 
-          # 0. Версия 3.7.1-hydra
+          # 0. Версия 3.8.0-hydra
           gr_path = "android/app/build.gradle"
           if os.path.exists(gr_path):
               with open(gr_path, "r", encoding="utf-8") as f:
                   gr = f.read()
               gr = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver_full}"', gr)
-              gr = re.sub(r'versionCode\s+\d+', 'versionCode 371', gr)
+              gr = re.sub(r'versionCode\s+\d+', 'versionCode 380', gr)
               with open(gr_path, "w", encoding="utf-8") as f:
                   f.write(gr)
 
@@ -67,247 +67,137 @@ jobs:
                           with open(fp, "w", encoding="utf-8") as f:
                               f.write(txt)
 
-          # 1. appcore.go: красивое уведомление для [HYDRA_BIGFILE]:
+          # 1. appcore.go: отключаем запуск SAMRouter и локального I2P-мессенджера в ConnectToI2P
           ac_path = "internal/appcore/appcore.go"
           if os.path.exists(ac_path):
               with open(ac_path, "r", encoding="utf-8") as f:
                   ac = f.read()
-              if "[HYDRA_BIGFILE]:" not in ac:
-                  ac = ac.replace(
-                      'else if strings.HasPrefix(message, "[HYDRA_VIDEO]:") {',
-                      'else if strings.HasPrefix(message, "[HYDRA_BIGFILE]:") {\n\t\t\tmessage = "📦 Отправил(а) файл"\n\t\t} else if strings.HasPrefix(message, "[HYDRA_VIDEO]:") {',
-                      1
-                  )
-                  with open(ac_path, "w", encoding="utf-8") as f:
-                      f.write(ac)
-                  print("[OK] 1. appcore.go: добавлено уведомление для [HYDRA_BIGFILE]")
 
-          # 2. messages.go: фолбэк отправки сжатых фото через VPS-чанки, если I2P недоступен
+              new_connect = textwrap.dedent(r'''
+                  func (a *AppCore) ConnectToI2P() {
+                  	a.SetNetworkStatus(StatusConnecting)
+                  	if a.Identity != nil && a.Identity.Keys != nil {
+                  		dest := a.Identity.Keys.PublicKeyBase64
+                  		router.SetGlobalPrivateKey(a.Identity.Keys.SigningPrivateKey)
+                  		if a.Repo != nil {
+                  			if user, _ := a.Repo.GetMyProfile(a.Ctx); user != nil {
+                  				user.I2PAddress = dest
+                  				_ = a.Repo.SaveUser(a.Ctx, user)
+                  			}
+                  		}
+                  	}
+                  	a.SetNetworkStatus(StatusOnline)
+                  	go a.StartVPSRelayLoop()
+                  }
+              ''').strip()
+
+              ac = re.sub(
+                  r'func \(a \*AppCore\) ConnectToI2P\(\) \{[\s\S]*?\n\}',
+                  new_connect,
+                  ac,
+                  count=1
+              )
+              with open(ac_path, "w", encoding="utf-8") as f:
+                  f.write(ac)
+              print("[OK] 1. appcore.go: ConnectToI2P переведён напрямую на VPS без SAMRouter")
+
+          # 2. messages.go: прямая отправка через SendViaVPSRelay без I2P-проверок и ожиданий
           ms_path = "internal/appcore/messages.go"
           if os.path.exists(ms_path):
               with open(ms_path, "r", encoding="utf-8") as f:
                   ms = f.read()
-              old_send = """\tif !isSelf {
-          \t\tif err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {
-          \t\t\treturn fmt.Errorf("failed to send message: %w", err)
-          \t\t}
-          \t}"""
-              new_send = """\tif !isSelf {
-          \t\tif err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {
-          \t\t\tfor _, fp := range files {
-          \t\t\t\tif cErr := a.sendChunkedBigFile(actualChatID, fp, replyToID); cErr != nil {
-          \t\t\t\t\treturn cErr
-          \t\t\t\t}
-          \t\t\t}
-          \t\t\treturn nil
-          \t\t}
-          \t}"""
-              if old_send in ms:
-                  ms = ms.replace(old_send, new_send, 1)
-                  with open(ms_path, "w", encoding="utf-8") as f:
-                      f.write(ms)
-                  print("[OK] 2. messages.go: добавлен фолбэк отправки фото через VPS")
 
-          # 3. chunks.go: автоочистка временного файла из tmp_uploads после загрузки
-          ch_go = "internal/appcore/chunks.go"
-          if os.path.exists(ch_go):
-              with open(ch_go, "r", encoding="utf-8") as f:
-                  cg = f.read()
-              if "tmp_uploads" not in cg:
-                  cg = cg.replace(
-                      'return a.SendText(contactID, "[HYDRA_BIGFILE]:"+string(rawMeta), replyToID)',
-                      'errSend := a.SendText(contactID, "[HYDRA_BIGFILE]:"+string(rawMeta), replyToID)\n\tif filepath.Base(filepath.Dir(filePath)) == "tmp_uploads" {\n\t\t_ = os.Remove(filePath)\n\t}\n\treturn errSend',
-                      1
-                  )
-                  with open(ch_go, "w", encoding="utf-8") as f:
-                      f.write(cg)
-                  print("[OK] 3. chunks.go: добавлена автоочистка tmp_uploads")
-
-          # 4. MainActivity.kt: убираем FLAG_KEEP_SCREEN_ON + удаляем временные файлы после сохранения в Download/Hydra
-          kt_path = "android/app/src/main/java/com/teleghost/app/MainActivity.kt"
-          if os.path.exists(kt_path):
-              with open(kt_path, "r", encoding="utf-8") as f:
-                  kt = f.read()
-              kt = kt.replace("window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)", "// FLAG_KEEP_SCREEN_ON убран для экономии батареи")
-              if 'path.contains("/temp/")' not in kt:
-                  kt = kt.replace(
-                      'android.widget.Toast.makeText(this, "✅ Сохранено в папку Download/Hydra!", android.widget.Toast.LENGTH_SHORT).show()',
-                      'if (path.contains("/temp/") || path.contains("/tmp_uploads/")) { file.delete() }\n                    android.widget.Toast.makeText(this, "✅ Сохранено в папку Download/Hydra!", android.widget.Toast.LENGTH_SHORT).show()',
-                      1
-                  )
-              with open(kt_path, "w", encoding="utf-8") as f:
-                  f.write(kt)
-              print("[OK] 4. MainActivity.kt: убран FLAG_KEEP_SCREEN_ON и добавлена очистка temp после сохранения")
-
-          # 5. Sidebar.svelte: группировка историй в развёрнутой ленте + сжатие фото с родной камеры
-          sb_path = "frontend/src/components/Sidebar.svelte"
-          if os.path.exists(sb_path):
-              with open(sb_path, "r", encoding="utf-8") as f:
-                  sb = f.read()
-              old_mob_stories = """            {#each hydraStories as st}
-                          <div on:click={() => openHydraStory(st)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px;">
-                              <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: linear-gradient(135deg, #8AB4F8, #4285F4);">
-                                  <div style="width: 100%; height: 100%; border-radius: 50%; background: #1E1F22; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                                      {#if st.image}
-                                          <img src={st.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
-                                      {:else}
-                                          <span style="font-size: 20px;">🔥</span>
-                                      {/if}
-                                  </div>
-                              </div>
-                              <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{st.author}</span>
-                          </div>
-                      {/each}"""
-              new_mob_stories = """            {#each groupedStories as grp}
-                          <div on:click={() => openStoryGroup(grp)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px; position: relative;">
-                              <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: {grp.hasUnseen ? 'linear-gradient(135deg, #10B981, #3B82F6)' : 'rgba(255,255,255,0.2)'};">
-                                  <div style="width: 100%; height: 100%; border-radius: 50%; background: #1E1F22; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                                      {#if grp.latest.image}
-                                          <img src={grp.latest.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
-                                      {:else}
-                                          <span style="font-size: 20px;">🔥</span>
-                                      {/if}
-                                  </div>
-                              </div>
-                              {#if grp.items.length > 1}
-                                  <span style="position: absolute; top: 0; right: 2px; background: #1D4ED8; color: #fff; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 10px;">{grp.items.length}</span>
-                              {/if}
-                              <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{grp.author}</span>
-                          </div>
-                      {/each}"""
-              sb = sb.replace(old_mob_stories, new_mob_stories)
-
-              old_cam_story = """                    if (b64) {
-                                  newStoryImage = 'data:image/jpeg;base64,' + b64;
-                                  newStoryVideo = '';
-                              }"""
-              new_cam_story = """                    if (b64) {
-                                  const img = new Image();
-                                  img.onload = () => {
-                                      const c = document.createElement('canvas');
-                                      const maxD = 720;
-                                      let w = img.width || 600, h = img.height || 800;
-                                      if (w > maxD || h > maxD) {
-                                          if (w > h) { h = Math.round(h * maxD / w); w = maxD; }
-                                          else { w = Math.round(w * maxD / h); h = maxD; }
-                                      }
-                                      c.width = w; c.height = h;
-                                      c.getContext('2d').drawImage(img, 0, 0, w, h);
-                                      newStoryImage = c.toDataURL('image/jpeg', 0.78);
-                                      newStoryVideo = '';
-                                  };
-                                  img.src = 'data:image/jpeg;base64,' + b64;
-                              }"""
-              sb = sb.replace(old_cam_story, new_cam_story, 1)
-              with open(sb_path, "w", encoding="utf-8") as f:
-                  f.write(sb)
-              print("[OK] 5. Sidebar.svelte: исправлена группировка развёрнутых историй и сжатие фото с камеры")
-
-          # 6. Chat.svelte: фикс залипания isUploadingMedia + живой статус /presence при открытии чата
-          ch_sv = "frontend/src/components/Chat.svelte"
-          if os.path.exists(ch_sv):
-              with open(ch_sv, "r", encoding="utf-8") as f:
-                  ch = f.read()
-              ch = ch.replace(
-                  """        } catch (e) {
-                      alert('Ошибка отправки фото: ' + e);
-                  }
-              }""",
-                  """        } catch (e) {
-                      alert('Ошибка отправки фото: ' + e);
-                  } finally {
-                      isUploadingMedia = false;
-                  }
-              }""",
-                  1
+              ms = ms.replace(
+                  'if a.Messenger == nil && !isSelf {\n\t\treturn fmt.Errorf("not connected to I2P")\n\t}',
+                  '// Прямой режим VPS без I2P'
               )
-              if "livePresenceOnline" not in ch:
-                  pres_js = """    let livePresenceOnline = null;
-              $: if (selectedContact && selectedContact.I2PAddress && !selectedContact.IsFavorites && !String(selectedContact.Nickname || '').startsWith('👥') && !String(selectedContact.Nickname || '').startsWith('📢')) {
-                  livePresenceOnline = null;
-                  const peerPub = selectedContact.PublicKey || selectedContact.I2PAddress;
-                  fetch('https://rtbeta.duckdns.org/presence?check=' + encodeURIComponent(peerPub), { cache: 'no-store' })
-                      .then(r => r.ok ? r.json() : null)
-                      .then(d => { if (d && typeof d.online === 'boolean') livePresenceOnline = d.online; })
-                      .catch(() => {});
-              } else {
-                  livePresenceOnline = null;
-              }
-          """
-                  ch = ch.replace("let currentContactId = null;", "let currentContactId = null;\n" + pres_js, 1)
-                  ch = ch.replace(
-                      "background: {getUnifiedPresence(selectedContact, messages).online ? '#4CAF50' : '#9E9E9E'};",
-                      "background: {(livePresenceOnline === true || getUnifiedPresence(selectedContact, messages).online) ? '#4CAF50' : '#9E9E9E'};"
-                  )
-                  ch = ch.replace(
-                      "{getUnifiedPresence(selectedContact, messages).text}",
-                      "{livePresenceOnline === true ? 'В сети' : getUnifiedPresence(selectedContact, messages).text}"
-                  )
-              with open(ch_sv, "w", encoding="utf-8") as f:
-                  f.write(ch)
-              print("[OK] 6. Chat.svelte: исправлено залипание лоадера и подключён живой /presence")
+              ms = ms.replace(
+                  'if a.Messenger == nil {\n\t\treturn fmt.Errorf("messenger not started")\n\t}',
+                  '// Прямой режим VPS без I2P'
+              )
 
-          # 7. Modals.svelte: отображение [HYDRA_BIGFILE] во вкладке "Файлы" профиля
-          md_path = "frontend/src/components/Modals.svelte"
-          if os.path.exists(md_path):
-              with open(md_path, "r", encoding="utf-8") as f:
-                  md = f.read()
-              md = md.replace("{getUnifiedPresence(contact).text}", "{getUnifiedPresence(contact, messages).text}")
-              if "[HYDRA_BIGFILE]:" not in md:
-                  md = md.replace(
-                      """        return items;
-              }).reverse();
+              old_direct_send = """\tif contactID != a.Identity.Keys.UserID {
+          \t\tif err := a.Messenger.SendTextMessageWithID(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); err != nil {
+          \t\t\tlog.Printf("[AppCore] Direct Messenger error to %s (%v), routing via VPS E2EE Relay...", contact.Nickname, err)
+          \t\t\tif relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
+          \t\t\t\treturn fmt.Errorf("ошибка отправки через релей: %w", relayErr)
+          \t\t\t}
+          \t\t} else {
+          \t\t\t// Дублируем в быстрый буфер VPS релея для мгновенной доставки на мобильные узлы
+          \t\t\tgo func() {
+          \t\t\t\t_ = a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID)
+          \t\t\t}()
+          \t\t}
+          \t}"""
+              new_direct_send = """\tif contactID != a.Identity.Keys.UserID {
+          \t\tif relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
+          \t\t\treturn fmt.Errorf("ошибка отправки через релей: %w", relayErr)
+          \t\t}
+          \t}"""
+              ms = ms.replace(old_direct_send, new_direct_send)
 
-              $: profileVoiceItems""",
-                      """        const c = String(m.Content || '');
-                  if (c.startsWith('[HYDRA_BIGFILE]:')) {
-                      try {
-                          const bf = JSON.parse(c.slice('[HYDRA_BIGFILE]:'.length));
-                          items.push({ name: bf.name || 'Файл', size: bf.size || 0, bigfileJson: c.slice('[HYDRA_BIGFILE]:'.length), ts: m.Timestamp });
-                      } catch (e) {}
+              # В sendAsCompressedImages убираем обращение к nil a.Messenger
+              ms = ms.replace(
+                  "if err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {",
+                  "if a.Messenger == nil || a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments) != nil {"
+              )
+
+              with open(ms_path, "w", encoding="utf-8") as f:
+                  f.write(ms)
+              print("[OK] 2. messages.go: отправка текста и файлов переведена напрямую на VPS")
+
+          # 3. contacts.go: убираем лишний SendHandshake
+          ct_path = "internal/appcore/contacts.go"
+          if os.path.exists(ct_path):
+              with open(ct_path, "r", encoding="utf-8") as f:
+                  ct = f.read()
+              ct = ct.replace(
+                  '\tif a.Messenger != nil {\n\t\tgo func(dst string) { _ = a.Messenger.SendHandshake(dst) }(destination)\n\t}\n',
+                  ''
+              )
+              with open(ct_path, "w", encoding="utf-8") as f:
+                  f.write(ct)
+              print("[OK] 3. contacts.go: удалён I2P SendHandshake")
+
+          # 4. reseed.go: заменяем мёртвый код I2P netDb на безопасные заглушки
+          rs_path = "internal/appcore/reseed.go"
+          if os.path.exists(rs_path):
+              reseed_stub = textwrap.dedent(r'''
+                  package appcore
+
+                  import "fmt"
+
+                  // ExportReseed отключён (Hydra работает напрямую через VPS E2EE Relay без I2P).
+                  func (a *AppCore) ExportReseed() (string, error) {
+                  	return "", fmt.Errorf("I2P отключён в Hydra")
                   }
-                  return items;
-              }).reverse();
 
-              $: profileVoiceItems""",
-                      1
-                  )
-                  md = md.replace(
-                      "{#if onSaveFile && f.path}\n                                <button type=\"button\" on:click={() => onSaveFile(f.path, f.name)}",
-                      "{#if f.bigfileJson}\n                                <button type=\"button\" on:click={() => AppActions.AcceptFileTransfer('BIGFILE:' + f.bigfileJson)} style=\"background: #10B981; color: #fff; border: none; border-radius: 100px; padding: 6px 12px; font-size: 11px; font-weight: 700; cursor: pointer;\">⬇️</button>\n                            {:else if onSaveFile && f.path}\n                                <button type=\"button\" on:click={() => onSaveFile(f.path, f.name)}",
-                      1
-                  )
-                  with open(md_path, "w", encoding="utf-8") as f:
-                      f.write(md)
-                  print("[OK] 7. Modals.svelte: большие файлы добавлены во вкладку Файлы")
+                  // ImportReseed отключён (Hydra работает напрямую через VPS E2EE Relay без I2P).
+                  func (a *AppCore) ImportReseed(zipPath string) error {
+                  	return fmt.Errorf("I2P отключён в Hydra")
+                  }
+              ''').lstrip()
+              with open(rs_path, "w", encoding="utf-8") as f:
+                  f.write(reseed_stub)
+              print("[OK] 4. reseed.go: вычищен мёртвый код I2P netDb")
 
-          # 8. Settings.svelte & settings.go: убираем дубль кнопки обновления и старые IP/Яндекс
+          # 5. Settings.svelte: обновляем версию до 3.8.0 и убираем мёртвые функции reseed
           st_path = "frontend/src/components/Settings.svelte"
           if os.path.exists(st_path):
               with open(st_path, "r", encoding="utf-8") as f:
                   st = f.read()
               st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
               st = re.sub(r"aboutInfo\.app_version \|\| '[^']+'", f"aboutInfo.app_version || '{ver_full}'", st)
-              st = st.replace("191.223.137.164:8085", "rtbeta.duckdns.org")
-              st = re.sub(r'\s*<div\s+class="update-action-row"[\s\S]*?</div>\s*</div>\s*<div class="about-footer">', '\n                        </div>\n\n                        <div class="about-footer">', st, count=1)
+              st = re.sub(r'\s*async function onExportReseed\(\) \{[\s\S]*?\n    \}\n\s*async function onImportReseed\(\) \{[\s\S]*?\n    \}', '', st, count=1)
               with open(st_path, "w", encoding="utf-8") as f:
                   f.write(st)
-              print("[OK] 8. Settings.svelte: убран дубль кнопки обновления и старый IP")
-
-          sg_path = "internal/appcore/settings.go"
-          if os.path.exists(sg_path):
-              with open(sg_path, "r", encoding="utf-8") as f:
-                  sg = f.read()
-              sg = sg.replace("Яндекс: %v, Google: %v", "VPS: %v, Интернет: %v")
-              sg = sg.replace("Яндекс и Google недоступны", "нет доступа к сети")
-              with open(sg_path, "w", encoding="utf-8") as f:
-                  f.write(sg)
+              print("[OK] 5. Settings.svelte: версия 3.8.0 и чистка reseed")
           PYEOF
-          python3 patch_v371.py
-          rm -f patch_v371.py
+          python3 patch_v380.py
+          rm -f patch_v380.py
           gofmt -w internal/
 
-          echo "### 🛠️ Отчёт об изменениях Hydra v3.7.1" >> $GITHUB_STEP_SUMMARY
+          echo "### 🛠️ Отчёт об изменениях Hydra v3.8.0 (No I2P)" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           git diff --stat >> $GITHUB_STEP_SUMMARY || true
           echo '```' >> $GITHUB_STEP_SUMMARY
@@ -319,13 +209,13 @@ jobs:
           npm install jsqr --save
           npm run build
 
-      - name: Commit Hydra v3.7.1 Polish
+      - name: Commit Hydra v3.8.0 Clean VPS Core
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
             git add .
-            git commit -m "Hydra v3.7.1: bigfile notifications & profile tab, photo VPS fallback, temp cleanup, grouped stories & live presence [skip ci]"
+            git commit -m "Hydra v3.8.0: remove I2P runtime overhead, direct VPS E2EE relay only [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi
@@ -359,23 +249,23 @@ jobs:
           cp -f app/hydra-release-key.jks app/release-key.jks
           gradle assembleRelease --no-daemon
 
-      - name: Publish GitHub Release v3.7.1 with SHA256SUMS
+      - name: Publish GitHub Release v3.8.0 with SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK_FILE=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "$APK_FILE" Hydra-v3.7.1.apk
-          sha256sum Hydra-v3.7.1.apk > SHA256SUMS.txt
-          if gh release view v3.7.1 >/dev/null 2>&1; then
-            gh release upload v3.7.1 Hydra-v3.7.1.apk SHA256SUMS.txt --clobber
+          cp "$APK_FILE" Hydra-v3.8.0.apk
+          sha256sum Hydra-v3.8.0.apk > SHA256SUMS.txt
+          if gh release view v3.8.0 >/dev/null 2>&1; then
+            gh release upload v3.8.0 Hydra-v3.8.0.apk SHA256SUMS.txt --clobber
           else
-            gh release create v3.7.1 Hydra-v3.7.1.apk SHA256SUMS.txt \
-              --title "Hydra v3.7.1" \
-              --notes "Hydra v3.7.1: фикс уведомлений и вкладки файлов для 5 ГБ, фолбэк отправки фото через VPS, автоочистка временных файлов, группировка историй и живой /presence."
+            gh release create v3.8.0 Hydra-v3.8.0.apk SHA256SUMS.txt \
+              --title "Hydra v3.8.0" \
+              --notes "Hydra v3.8.0: полностью убран I2P-слой, прямая быстрая доставка через VPS E2EE Relay, очищен reseed.go."
           fi
 
       - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hydra-v3.7.1-Signed-APK
-          path: Hydra-v3.7.1.apk
+          name: Hydra-v3.8.0-Signed-APK
+          path: Hydra-v3.8.0.apk
