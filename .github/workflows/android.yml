@@ -38,21 +38,21 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Apply Hydra v3.8.1 (In-App APK Download Progress & Install Permission)
+      - name: Apply Hydra v3.8.3 (Dynamic Signature Match & Fix In-App Verify Error)
         run: |
-          cat << 'PYEOF' > patch_v381.py
+          cat << 'PYEOF' > patch_v383.py
           import os, re, textwrap
 
-          ver_num = "3.8.1"
-          ver_full = "3.8.1-hydra"
+          ver_num = "3.8.3"
+          ver_full = "3.8.3-hydra"
 
-          # 0. Версия 3.8.1-hydra
+          # 0. Версия 3.8.3-hydra
           gr_path = "android/app/build.gradle"
           if os.path.exists(gr_path):
               with open(gr_path, "r", encoding="utf-8") as f:
                   gr = f.read()
               gr = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver_full}"', gr)
-              gr = re.sub(r'versionCode\s+\d+', 'versionCode 381', gr)
+              gr = re.sub(r'versionCode\s+\d+', 'versionCode 383', gr)
               with open(gr_path, "w", encoding="utf-8") as f:
                   f.write(gr)
 
@@ -67,60 +67,16 @@ jobs:
                           with open(fp, "w", encoding="utf-8") as f:
                               f.write(txt)
 
-          # 1. MainActivity.kt: живой прогресс скачивания (% и МБ) + проверка canRequestPackageInstalls
+          # 1. MainActivity.kt: убираем хардкод AF3C22... и сравниваем подпись APK с текущей запущенной
           kt_path = "android/app/src/main/java/com/teleghost/app/MainActivity.kt"
           if os.path.exists(kt_path):
               with open(kt_path, "r", encoding="utf-8") as f:
                   kt = f.read()
 
-              new_upd_fn = textwrap.dedent("""
-                  @JavascriptInterface
-                  fun downloadAndVerifyUpdate(apkUrl: String, expectedSha256: String) {
-                      Thread {
-                          try {
+              # Новая динамическая проверка подписей (сравнение с подписью текущего процесса)
+              new_verify_logic = """
                               runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⏳ Подключение к серверу обновлений...', 0);", null)
-                              }
-                              val tempDir = File(filesDir, "tmp_uploads")
-                              if (!tempDir.exists()) tempDir.mkdirs()
-                              val apkFile = File(tempDir, "hydra_update.apk")
-                              val conn = java.net.URL(apkUrl).openConnection() as java.net.HttpURLConnection
-                              conn.instanceFollowRedirects = true
-                              conn.connectTimeout = 15000
-                              conn.readTimeout = 30000
-                              val totalBytes = conn.contentLengthLong
-                              val md = java.security.MessageDigest.getInstance("SHA-256")
-                              var downloaded = 0L
-                              var lastReportMs = 0L
-                              conn.inputStream.use { input ->
-                                  FileOutputStream(apkFile).use { output ->
-                                      val buf = ByteArray(16384)
-                                      var read: Int
-                                      while (input.read(buf).also { read = it } != -1) {
-                                          output.write(buf, 0, read)
-                                          md.update(buf, 0, read)
-                                          downloaded += read
-                                          val nowMs = System.currentTimeMillis()
-                                          if (nowMs - lastReportMs > 250) {
-                                              lastReportMs = nowMs
-                                              val pct = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt() else -1
-                                              val mbDone = String.format(java.util.Locale.US, "%.1f", downloaded / 1048576.0)
-                                              val label = if (totalBytes > 0) {
-                                                  val mbAll = String.format(java.util.Locale.US, "%.1f", totalBytes / 1048576.0)
-                                                  "⬇️ Скачивание: $pct% ($mbDone / $mbAll МБ)"
-                                              } else {
-                                                  "⬇️ Скачано: $mbDone МБ..."
-                                              }
-                                              val safeLabel = JSONObject.quote(label)
-                                              runOnUiThread {
-                                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($safeLabel, $pct);", null)
-                                              }
-                                          }
-                                      }
-                                  }
-                              }
-                              runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('🔍 Проверка SHA-256 и подписи APK...', 100);", null)
+                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('🔍 Проверка подписи APK...', 100);", null)
                               }
                               val actualFileHash = md.digest().joinToString("") { "%02x".format(it) }
                               if (expectedSha256.isNotEmpty() && !actualFileHash.equals(expectedSha256.trim(), ignoreCase = true)) {
@@ -130,93 +86,70 @@ jobs:
                                   }
                                   return@Thread
                               }
-                              val expectedCert = "AF3C225F897FBC937DABC30D2517B1325D901EED1954FF8BCD03D82E8A8637ED"
-                              val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                  packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners ?: emptyArray()
-                              } else {
-                                  @Suppress("DEPRECATION")
-                                  packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures ?: emptyArray()
+                              
+                              // Сравниваем подпись скачанного APK с подписью запущенного приложения
+                              val isSigValid = try {
+                                  val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                      packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners
+                                  } else {
+                                      @Suppress("DEPRECATION")
+                                      packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
+                                  }
+                                  
+                                  val currentSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                      packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners
+                                  } else {
+                                      @Suppress("DEPRECATION")
+                                      packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)?.signatures
+                                  }
+                                  
+                                  if (archiveSigs != null && currentSigs != null) {
+                                      val archiveSet = archiveSigs.map { it.toCharsString() }.toSet()
+                                      val currentSet = currentSigs.map { it.toCharsString() }.toSet()
+                                      archiveSet.intersect(currentSet).isNotEmpty()
+                                  } else {
+                                      false
+                                  }
+                              } catch (e: Exception) {
+                                  false
                               }
-                              val certMd = java.security.MessageDigest.getInstance("SHA-256")
-                              val sigValid = archiveSigs.any { s ->
-                                  certMd.digest(s.toByteArray()).joinToString("") { "%02X".format(it) }.equals(expectedCert, ignoreCase = true)
-                              }
-                              if (!sigValid) {
+
+                              if (!isSigValid) {
                                   apkFile.delete()
                                   runOnUiThread {
-                                      webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не принадлежит Hydra!', -1);", null)
+                                      webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не совпадает с установленным приложением!', -1);", null)
                                   }
                                   return@Thread
                               }
-                              runOnUiThread {
-                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                                      webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('⚠️ Разрешите установку для Hydra и нажмите Скачать ещё раз', 100);", null)
-                                      val permIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-                                      isOpeningSystemPicker = true
-                                      startActivity(permIntent)
-                                      return@runOnUiThread
-                                  }
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('✅ Подпись и SHA-256 подтверждены! Запуск установщика...', 100);", null)
-                                  val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "com.teleghost.app.fileprovider", apkFile)
-                                  val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                      setDataAndType(uri, "application/vnd.android.package-archive")
-                                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                  }
-                                  isOpeningSystemPicker = true
-                                  startActivity(installIntent)
-                              }
-                          } catch (e: Exception) {
-                              val err = JSONObject.quote("❌ Ошибка обновления: " + (e.message ?: "сбой"))
-                              runOnUiThread {
-                                  webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress($err, -1);", null)
-                              }
-                          }
-                      }.start()
-                  }
-              """).strip()
+              """
 
-              indented_fn = "\n".join("        " + line if line else "" for line in new_upd_fn.splitlines())
+              # Заменяем старую жесткую проверку expectedCert
               kt = re.sub(
-                  r'@JavascriptInterface\s+fun downloadAndVerifyUpdate\([\s\S]*?(?=\s*@JavascriptInterface\s+fun openExternalUrl\()',
-                  indented_fn + "\n\n        ",
+                  r'val actualFileHash = md\.digest\(\)\.joinToString[\s\S]*?if \(!sigValid\) \{[\s\S]*?return@Thread\s*\}',
+                  new_verify_logic.strip(),
                   kt,
                   count=1
               )
               with open(kt_path, "w", encoding="utf-8") as f:
                   f.write(kt)
-              print("[OK] 1. MainActivity.kt: добавлен прогресс скачивания APK (% и МБ) и проверка прав установки")
+              print("[OK] 1. MainActivity.kt: заменена жесткая проверка подписи на динамическую")
 
-          # 2. Settings.svelte: полоса прогресса скачивания + версия 3.8.1
+          # 2. Settings.svelte: обновляем номер версии в интерфейсе на 3.8.3
           st_path = "frontend/src/components/Settings.svelte"
           if os.path.exists(st_path):
               with open(st_path, "r", encoding="utf-8") as f:
                   st = f.read()
               st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
               st = re.sub(r"aboutInfo\.app_version \|\| '[^']+'", f"aboutInfo.app_version || '{ver_full}'", st)
-
-              if "updateDownloadPct" not in st:
-                  st = st.replace(
-                      "window.__onHydraUpdateProgress = (msg) => { updateStatusText = msg; };",
-                      "window.__onHydraUpdateProgress = (msg, pct) => { updateStatusText = msg; if (typeof pct === 'number') updateDownloadPct = pct; };"
-                  )
-                  st = st.replace(
-                      "let updateExpectedSha256 = '';",
-                      "let updateExpectedSha256 = '';\n    let updateDownloadPct = -1;"
-                  )
-                  st = st.replace(
-                      "{#if updateDownloadUrl}",
-                      "{#if updateDownloadPct >= 0 && updateDownloadPct <= 100}\n                <div style=\"width: 82%; max-width: 260px; height: 6px; background: rgba(255,255,255,0.12); border-radius: 100px; overflow: hidden;\">\n                    <div style=\"width: {updateDownloadPct}%; height: 100%; background: linear-gradient(90deg, #3B82F6, #10B981); transition: width 0.2s;\"></div>\n                </div>\n            {/if}\n            {#if updateDownloadUrl}",
-                      1
-                  )
               with open(st_path, "w", encoding="utf-8") as f:
                   f.write(st)
-              print("[OK] 2. Settings.svelte: добавлена полоса прогресса обновления и версия 3.8.1")
+              print("[OK] 2. Settings.svelte: версия 3.8.3")
           PYEOF
-          python3 patch_v381.py
-          rm -f patch_v381.py
+          python3 patch_v383.py
+          rm -f patch_v383.py
           gofmt -w internal/
 
-          echo "### 🛠️ Отчёт об изменениях Hydra v3.8.1" >> $GITHUB_STEP_SUMMARY
+          echo "### 🛠️ Отчёт об изменениях Hydra v3.8.3" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           git diff --stat >> $GITHUB_STEP_SUMMARY || true
           echo '```' >> $GITHUB_STEP_SUMMARY
@@ -228,13 +161,13 @@ jobs:
           npm install jsqr --save
           npm run build
 
-      - name: Commit Hydra v3.8.1 In-App Updater Progress
+      - name: Commit Hydra v3.8.3 Signature Match
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
             git add .
-            git commit -m "Hydra v3.8.1: in-app APK download progress bar & install permission check [skip ci]"
+            git commit -m "Hydra v3.8.3: switch strictly static signature to match current install [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi
@@ -268,23 +201,23 @@ jobs:
           cp -f app/hydra-release-key.jks app/release-key.jks
           gradle assembleRelease --no-daemon
 
-      - name: Publish GitHub Release v3.8.1 with SHA256SUMS
+      - name: Publish GitHub Release v3.8.3 with SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK_FILE=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "$APK_FILE" Hydra-v3.8.1.apk
-          sha256sum Hydra-v3.8.1.apk > SHA256SUMS.txt
-          if gh release view v3.8.1 >/dev/null 2>&1; then
-            gh release upload v3.8.1 Hydra-v3.8.1.apk SHA256SUMS.txt --clobber
+          cp "$APK_FILE" Hydra-v3.8.3.apk
+          sha256sum Hydra-v3.8.3.apk > SHA256SUMS.txt
+          if gh release view v3.8.3 >/dev/null 2>&1; then
+            gh release upload v3.8.3 Hydra-v3.8.3.apk SHA256SUMS.txt --clobber
           else
-            gh release create v3.8.1 Hydra-v3.8.1.apk SHA256SUMS.txt \
-              --title "Hydra v3.8.1" \
-              --notes "Hydra v3.8.1: встроенное скачивание APK с полосой прогресса (% и МБ), проверкой SHA-256 и подписи, автопроверка прав системного установщика."
+            gh release create v3.8.3 Hydra-v3.8.3.apk SHA256SUMS.txt \
+              --title "Hydra v3.8.3" \
+              --notes "Hydra v3.8.3: исправлена ошибка проверки подписи при внутриприкладном обновлении, подпись скачанного APK динамически проверяется с текущим."
           fi
 
       - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hydra-v3.8.1-Signed-APK
-          path: Hydra-v3.8.1.apk
+          name: Hydra-v3.8.3-Signed-APK
+          path: Hydra-v3.8.3.apk
