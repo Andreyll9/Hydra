@@ -38,27 +38,26 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Apply Hydra v3.5.0 (In-App GitHub Updater & Version Sync)
+      - name: Apply Hydra v3.6.0 Stage 1 Fixes
         env:
           GH_REPO: ${{ github.repository }}
         run: |
-          cat << 'PYEOF' > patch_v350.py
+          cat << 'PYEOF' > patch_v360.py
           import os, re
 
-          gh_repo = os.environ.get("GH_REPO", "")
-          ver_num = "3.5.0"
-          ver_full = "3.5.0-hydra"
+          ver_num = "3.6.0"
+          ver_full = "3.6.0-hydra"
+          gh_repo = os.environ.get("GH_REPO", "Andreyll9/Hydra")
 
-          # 1. Синхронизация версии до 3.5.0-hydra
+          # 0. Версия 3.6.0-hydra
           gr_path = "android/app/build.gradle"
           if os.path.exists(gr_path):
               with open(gr_path, "r", encoding="utf-8") as f:
                   gr = f.read()
               gr = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver_full}"', gr)
-              gr = re.sub(r'versionCode\s+\d+', 'versionCode 350', gr)
+              gr = re.sub(r'versionCode\s+\d+', 'versionCode 360', gr)
               with open(gr_path, "w", encoding="utf-8") as f:
                   f.write(gr)
-              print(f"[OK] 1. build.gradle обновлён до {ver_full}")
 
           for root, _, files in os.walk("internal/appcore"):
               for fn in files:
@@ -71,136 +70,526 @@ jobs:
                           with open(fp, "w", encoding="utf-8") as f:
                               f.write(txt)
 
-          # 2. MainActivity.kt: метод openExternalUrl для скачивания APK через системный загрузчик
+          # 1. appcore.go: убираем жор батареи (удаляем 10-сек цикл GetAppAboutInfo, замедляем fallback poll с 2с до 25с)
+          ac_path = "internal/appcore/appcore.go"
+          if os.path.exists(ac_path):
+              with open(ac_path, "r", encoding="utf-8") as f:
+                  ac = f.read()
+              ac = re.sub(
+                  r'\tgo func\(\) \{\n\t\tfor \{\n\t\t\tselect \{\n\t\t\tcase <-a\.Ctx\.Done\(\):\n\t\t\t\treturn\n\t\t\tdefault:\n\t\t\t\t_ = a\.GetAppAboutInfo\(\)\n\t\t\t\ttime\.Sleep\(10 \* time\.Second\)\n\t\t\t\}\n\t\t\}\n\t\}\(\)',
+                  '\t// Фоновый 10-секундный пинг отключён для экономии батареи',
+                  ac
+              )
+              ac = ac.replace("time.Sleep(2 * time.Second)", "time.Sleep(25 * time.Second)")
+              with open(ac_path, "w", encoding="utf-8") as f:
+                  f.write(ac)
+              print("[OK] 1. appcore.go: оптимизирован расход батареи (убран 10с пинг, poll 25с)")
+
+          # 2. MainActivity.kt: звук звонков/сообщений с учётом DND и беззвучного режима + защита звонка в onResume
           kt_path = "android/app/src/main/java/com/teleghost/app/MainActivity.kt"
           if os.path.exists(kt_path):
               with open(kt_path, "r", encoding="utf-8") as f:
                   kt = f.read()
-              if "fun openExternalUrl(" not in kt:
-                  ext_url_fn = """        @JavascriptInterface
-                  fun openExternalUrl(url: String) {
+
+              if "private var activeRingtone:" not in kt:
+                  kt = kt.replace(
+                      "private var isCallActive = false",
+                      "private var isCallActive = false\n    private var activeRingtone: android.media.Ringtone? = null"
+                  )
+
+              sound_bridge = """        @JavascriptInterface
+                  fun playIncomingSound(kind: String) {
                       runOnUiThread {
                           try {
-                              isOpeningSystemPicker = true
-                              val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
-                              startActivity(intent)
-                          } catch (e: Exception) {
-                              pushNativeLog("UPD-ERR", "Не удалось открыть ссылку: ${e.message}")
-                          }
+                              val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                              if (am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL) return@runOnUiThread
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                                  if (nm.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL) return@runOnUiThread
+                              }
+                              activeRingtone?.stop()
+                              val uri = if (kind == "call") {
+                                  android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                              } else {
+                                  android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+                              }
+                              val r = android.media.RingtoneManager.getRingtone(applicationContext, uri)
+                              if (kind == "call") {
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) r.isLooping = true
+                                  activeRingtone = r
+                              }
+                              r.play()
+                          } catch (_: Exception) {}
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun stopRingtone() {
+                      runOnUiThread {
+                          try {
+                              activeRingtone?.stop()
+                              activeRingtone = null
+                          } catch (_: Exception) {}
                       }
                   }
 
                   @JavascriptInterface
                   fun setCallActive("""
-                  kt = kt.replace("@JavascriptInterface\n        fun setCallActive(", ext_url_fn, 1)
-                  with open(kt_path, "w", encoding="utf-8") as f:
-                      f.write(kt)
-                  print("[OK] 2. MainActivity.kt: добавлен openExternalUrl")
+              if "fun playIncomingSound(" not in kt:
+                  kt = kt.replace("@JavascriptInterface\n        fun setCallActive(", sound_bridge, 1)
 
-          # 3. Settings.svelte: кнопка "Проверить обновления" через GitHub Releases API
+              # Не сбрасываем звонок и не блокируем экран при возврате из другого приложения во время звонка
+              kt = kt.replace(
+                  "if (awayMs >= 30000L) {",
+                  "if (isCallActive) {\n            webView.evaluateJavascript(\"if(window.__setHydraBlur) window.__setHydraBlur(false);\", null)\n            return\n        }\n        if (awayMs >= 30000L) {"
+              )
+
+              with open(kt_path, "w", encoding="utf-8") as f:
+                  f.write(kt)
+              print("[OK] 2. MainActivity.kt: добавлен звук звонков/сообщений (с учётом DND) и защита активного звонка")
+
+          # 3. Settings.svelte: тумблер отправки статуса прочтения + версия 3.6.0
           st_path = "frontend/src/components/Settings.svelte"
           if os.path.exists(st_path):
               with open(st_path, "r", encoding="utf-8") as f:
                   st = f.read()
-
+              st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
               st = re.sub(r"aboutInfo\.app_version \|\| '[^']+'", f"aboutInfo.app_version || '{ver_full}'", st)
 
-              updater_js = f"""
-              const HYDRA_GH_REPO = "{gh_repo}";
-              const HYDRA_LOCAL_VER = "{ver_num}";
-              let updateChecking = false;
-              let updateStatusText = '';
-              let updateDownloadUrl = '';
-              let updateLatestTag = '';
-
-              function compareSemver(a, b) {{
-                  const pa = String(a).replace(/^v/i, '').split('-')[0].split('.').map(Number);
-                  const pb = String(b).replace(/^v/i, '').split('-')[0].split('.').map(Number);
-                  for (let i = 0; i < 3; i++) {{
-                      const diff = (pa[i] || 0) - (pb[i] || 0);
-                      if (diff !== 0) return diff;
-                  }}
-                  return 0;
-              }}
-
-              async function checkHydraUpdates() {{
-                  if (!HYDRA_GH_REPO) {{
-                      updateStatusText = 'Репозиторий обновлений не задан';
-                      return;
-                  }}
-                  updateChecking = true;
-                  updateStatusText = 'Проверка обновлений...';
-                  updateDownloadUrl = '';
-                  try {{
-                      const resp = await fetch('https://api.github.com/repos/' + HYDRA_GH_REPO + '/releases/latest', {{
-                          headers: {{ 'Accept': 'application/vnd.github+json' }}
-                      }});
-                      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-                      const data = await resp.json();
-                      const latestTag = data.tag_name || '';
-                      const apkAsset = (data.assets || []).find(a => String(a.name || '').toLowerCase().endsWith('.apk'));
-                      if (latestTag && compareSemver(latestTag, HYDRA_LOCAL_VER) > 0) {{
-                          updateLatestTag = latestTag;
-                          updateDownloadUrl = apkAsset ? apkAsset.browser_download_url : (data.html_url || '');
-                          updateStatusText = 'Доступна новая версия ' + latestTag;
-                      }} else {{
-                          updateStatusText = '✅ Установлена последняя версия (v' + HYDRA_LOCAL_VER + ')';
-                      }}
-                  }} catch (e) {{
-                      updateStatusText = '⚠️ Не удалось проверить обновления (проверьте интернет)';
-                  }} finally {{
-                      updateChecking = false;
-                  }}
-              }}
-
-              function openHydraUpdateDownload() {{
-                  if (!updateDownloadUrl) return;
-                  if (window.HydraNative && typeof window.HydraNative.openExternalUrl === 'function') {{
-                      window.HydraNative.openExternalUrl(updateDownloadUrl);
-                  }} else {{
-                      window.open(updateDownloadUrl, '_blank');
-                  }}
-              }}
-              """
-
-              if "function checkHydraUpdates()" not in st:
-                  st = st.replace("<script>", "<script>\n" + updater_js, 1)
-              else:
-                  st = re.sub(r'const HYDRA_GH_REPO = "[^"]*";', f'const HYDRA_GH_REPO = "{gh_repo}";', st)
-                  st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
-
-              updater_ui = """
-                  <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
-                      <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">
-                          {updateChecking ? '⏳ Проверяем...' : '🔄 Проверить обновления'}
-                      </button>
-                      {#if updateStatusText}
-                          <div style="font-size: 12px; color: {updateDownloadUrl ? '#34D399' : '#9CA3AF'}; font-weight: 600; text-align: center;">
-                              {updateStatusText}
-                          </div>
-                      {/if}
-                      {#if updateDownloadUrl}
-                          <button type="button" on:click={openHydraUpdateDownload} style="padding: 10px 22px; border-radius: 100px; background: #10B981; color: #fff; border: none; font-size: 13px; font-weight: 800; cursor: pointer;">
-                              ⬇️ Скачать {updateLatestTag} (APK)
-                          </button>
-                      {/if}
-                  </div>
-              """
-
-              if "checkHydraUpdates" in st and "Проверить обновления" not in st:
-                  st = re.sub(
-                      r'(Version\s*\{aboutInfo\.app_version[^}]*\}\s*</p>)',
-                      r'\1\n' + updater_ui,
-                      st,
-                      count=1
+              if "sendReadReceiptsEnabled" not in st:
+                  st = st.replace(
+                      "let hideLastSeenEnabled = localStorage.getItem('hydra_hide_last_seen') === '1';",
+                      "let hideLastSeenEnabled = localStorage.getItem('hydra_hide_last_seen') === '1';\n    let sendReadReceiptsEnabled = localStorage.getItem('hydra_send_read_receipts') !== '0';\n    function toggleSendReadReceipts() {\n        sendReadReceiptsEnabled = !sendReadReceiptsEnabled;\n        localStorage.setItem('hydra_send_read_receipts', sendReadReceiptsEnabled ? '1' : '0');\n    }"
                   )
-
+                  read_toggle_ui = """        <div class="settings-card" style="margin-top: 14px; padding: 16px; background: #1A1C20; border-radius: 24px;">
+                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                          <div>
+                              <div style="font-weight: 700; color: #E5E7EB; font-size: 15px;">🔵 Отправлять отметку о прочтении</div>
+                              <div style="font-size: 12px; color: #9CA3AF; margin-top: 4px;">Отключите для дополнительной приватности и экономии батареи</div>
+                          </div>
+                          <input type="checkbox" checked={sendReadReceiptsEnabled} on:change={toggleSendReadReceipts} style="width: 22px; height: 22px; accent-color: #1D4ED8; flex-shrink: 0;" />
+                      </div>
+                  </div>
+          """
+                  st = st.replace(
+                      '<div class="settings-card" style="margin-top: 14px; padding: 16px; background: #1A1C20; border-radius: 24px;">\n            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">\n                <div>\n                    <div style="font-weight: 700; color: #E5E7EB; font-size: 15px;">🕒 Скрывать точное время входа</div>',
+                      read_toggle_ui + '\n        <div class="settings-card" style="margin-top: 14px; padding: 16px; background: #1A1C20; border-radius: 24px;">\n            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">\n                <div>\n                    <div style="font-weight: 700; color: #E5E7EB; font-size: 15px;">🕒 Скрывать точное время входа</div>'
+                  )
               with open(st_path, "w", encoding="utf-8") as f:
                   f.write(st)
-              print(f"[OK] 3. Settings.svelte: добавлена кнопка обновления для {gh_repo}")
+              print("[OK] 3. Settings.svelte: добавлен тумблер статуса прочтения и версия 3.6.0")
+
+          # 4. Chat.svelte:
+          # - фикс автоудаления (не стирает старые сообщения при выборе таймера)
+          # - звук входящего звонка с учётом DND + stopRingtone при ответе/отбое
+          # - поворот фото перед отправкой (предпросмотр с кнопками 🔄 90° и ↔️) + фикс зеркала фронталки
+          # - уважение настройки hydra_send_read_receipts
+          ch_path = "frontend/src/components/Chat.svelte"
+          if os.path.exists(ch_path):
+              with open(ch_path, "r", encoding="utf-8") as f:
+                  ch = f.read()
+
+              # 4a. Фикс автоудаления
+              old_ttl = """    function toggleAndSaveDisappearingTimer() {
+                  if (disappearingTimer === 0) disappearingTimer = 60;
+                  else if (disappearingTimer === 60) disappearingTimer = 3600;
+                  else disappearingTimer = 0;
+                  if (selectedContact) {
+                      localStorage.setItem('hydra_ttl_' + selectedContact.ID, String(disappearingTimer));
+                  }
+              }
+              if (typeof window !== 'undefined') {
+                  setInterval(async () => {
+                      if (!disappearingTimer || disappearingTimer <= 0 || !messages || messages.length === 0) return;
+                      const nowMs = Date.now();
+                      const maxAgeMs = disappearingTimer * 1000;
+                      let deletedAny = false;
+                      for (const m of messages) {
+                          if (m.Timestamp && (nowMs - m.Timestamp >= maxAgeMs)) {
+                              await AppActions.DeleteMessage(m.ID).catch(() => {});
+                              deletedAny = true;
+                          }
+                      }
+                      if (deletedAny) {
+                          messages = messages.filter(m => !(m.Timestamp && (nowMs - m.Timestamp >= maxAgeMs)));
+                          dispatch('refresh');
+                      }
+                  }, 3000);
+              }"""
+
+              new_ttl = """    function toggleAndSaveDisappearingTimer() {
+                  if (disappearingTimer === 0) disappearingTimer = 60;
+                  else if (disappearingTimer === 60) disappearingTimer = 3600;
+                  else disappearingTimer = 0;
+                  if (selectedContact) {
+                      localStorage.setItem('hydra_ttl_' + selectedContact.ID, String(disappearingTimer));
+                      localStorage.setItem('hydra_ttl_set_at_' + selectedContact.ID, String(Date.now()));
+                  }
+              }
+              if (typeof window !== 'undefined') {
+                  setInterval(async () => {
+                      if (!disappearingTimer || disappearingTimer <= 0 || !messages || messages.length === 0 || !selectedContact) return;
+                      const setAt = Number(localStorage.getItem('hydra_ttl_set_at_' + selectedContact.ID) || 0);
+                      const nowMs = Date.now();
+                      const maxAgeMs = disappearingTimer * 1000;
+                      let deletedAny = false;
+                      for (const m of messages) {
+                          if (m.Timestamp && m.Timestamp >= setAt && (nowMs - m.Timestamp >= maxAgeMs)) {
+                              await AppActions.DeleteMessage(m.ID).catch(() => {});
+                              deletedAny = true;
+                          }
+                      }
+                      if (deletedAny) {
+                          messages = messages.filter(m => !(m.Timestamp && m.Timestamp >= setAt && (nowMs - m.Timestamp >= maxAgeMs)));
+                          dispatch('refresh');
+                      }
+                  }, 5000);
+              }"""
+              ch = ch.replace(old_ttl, new_ttl)
+
+              # 4b. Отметка о прочтении только если включена в настройках
+              ch = ch.replace(
+                  "AppActions.SendText(selectedContact.ID, '[HYDRA_READ_ACK]:1', '').catch(() => {});",
+                  "if (localStorage.getItem('hydra_send_read_receipts') !== '0') AppActions.SendText(selectedContact.ID, '[HYDRA_READ_ACK]:1', '').catch(() => {});"
+              )
+
+              # 4c. Звук звонка (входящий рингтон + остановка при ответе/отбое)
+              ch = ch.replace(
+                  "callStatusText = '📲 Входящий вызов от ' + (sig.nick || selectedContact?.Nickname || 'контакта');",
+                  "callStatusText = '📲 Входящий вызов от ' + (sig.nick || selectedContact?.Nickname || 'контакта');\n            if (window.HydraNative?.playIncomingSound) window.HydraNative.playIncomingSound('call');"
+              )
+              ch = ch.replace(
+                  "incomingCallOffer = null;\n            callConnected = true;",
+                  "if (window.HydraNative?.stopRingtone) window.HydraNative.stopRingtone();\n            incomingCallOffer = null;\n            callConnected = true;"
+              )
+              ch = ch.replace(
+                  "clearTimeout(callRingTimeout);\n        if (notifyPeer && selectedContact) {",
+                  "clearTimeout(callRingTimeout);\n        if (window.HydraNative?.stopRingtone) window.HydraNative.stopRingtone();\n        if (notifyPeer && selectedContact) {"
+              )
+
+              # 4d. Предпросмотр и поворот фото (90° / отражение) перед отправкой + фикс фронталки
+              rotate_js = """
+              let pendingRotatePhotoUrl = '';
+              let pendingPhotoRotation = 0;
+              let pendingPhotoFlipX = false;
+
+              function openPhotoRotateEditor(dataUrl) {
+                  pendingRotatePhotoUrl = dataUrl;
+                  pendingPhotoRotation = 0;
+                  pendingPhotoFlipX = false;
+              }
+
+              async function confirmSendRotatedPhoto() {
+                  if (!pendingRotatePhotoUrl || !selectedContact) return;
+                  const srcUrl = pendingRotatePhotoUrl;
+                  const rot = pendingPhotoRotation;
+                  const flipX = pendingPhotoFlipX;
+                  pendingRotatePhotoUrl = '';
+                  isUploadingMedia = true;
+                  uploadingLabel = 'Обработка и шифрование фото E2EE...';
+                  try {
+                      const finalUrl = await new Promise((resolve) => {
+                          const img = new Image();
+                          img.onload = () => {
+                              const canvas = document.createElement('canvas');
+                              const swap = (rot % 180 !== 0);
+                              canvas.width = swap ? img.height : img.width;
+                              canvas.height = swap ? img.width : img.height;
+                              const ctx = canvas.getContext('2d');
+                              ctx.translate(canvas.width / 2, canvas.height / 2);
+                              ctx.rotate((rot * Math.PI) / 180);
+                              if (flipX) ctx.scale(-1, 1);
+                              ctx.drawImage(img, -img.width / 2, -img.height / 2);
+                              resolve(canvas.toDataURL('image/jpeg', 0.88));
+                          };
+                          img.onerror = () => resolve(srcUrl);
+                          img.src = srcUrl;
+                      });
+                      const tmpPath = await AppActions.SaveTempImage(finalUrl, 'photo_' + Date.now() + '.jpg');
+                      if (tmpPath) {
+                          await AppActions.SendFileMessage(selectedContact.ID, '', '', [tmpPath], false);
+                          dispatch('refresh');
+                      }
+                  } catch (e) {
+                      alert('Ошибка отправки фото: ' + e);
+                  } finally {
+                      isUploadingMedia = false;
+                  }
+              }
+              """
+              if "pendingRotatePhotoUrl" not in ch:
+                  ch = ch.replace("let showPhotoCamModal = false;", rotate_js + "\n    let showPhotoCamModal = false;", 1)
+
+                  # При съёмке с родной камеры открываем редактор поворота
+                  ch = ch.replace(
+                      """window.__onNativeCameraPhoto = async (filePath) => {
+                          if (!filePath || !selectedContact) return;
+                          isUploadingMedia = true;
+                          uploadingLabel = 'Шифрование фото E2EE...';
+                          try {
+                              await AppActions.SendFileMessage(selectedContact.ID, '', '', [filePath], false);
+                              dispatch('refresh');
+                          } catch (e) {
+                              alert('Ошибка отправки фото: ' + e);
+                          } finally {
+                              isUploadingMedia = false;
+                          }
+                      };""",
+                      """window.__onNativeCameraPhoto = async (filePath) => {
+                          if (!filePath || !selectedContact) return;
+                          try {
+                              const b64 = await AppActions.GetFileBase64(filePath);
+                              if (b64) openPhotoRotateEditor('data:image/jpeg;base64,' + b64);
+                          } catch (e) {}
+                      };"""
+                  )
+
+                  # Зеркалим превью фронтальной камеры во встроенной камере
+                  ch = ch.replace(
+                      '<video bind:this={photoCamVideoEl} autoplay playsinline muted style="flex: 1; width: 100%; object-fit: cover;"></video>',
+                      '<video bind:this={photoCamVideoEl} autoplay playsinline muted style="flex: 1; width: 100%; object-fit: cover; transform: {photoCamFacing === \'user\' ? \'scaleX(-1)\' : \'none\'};"></video>'
+                  )
+
+                  # Модалка поворота фото
+                  rotate_modal = """
+          {#if pendingRotatePhotoUrl}
+              <div style="position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(8,10,16,0.96); z-index: 99999; display: flex; flex-direction: column; padding: 16px; padding-top: calc(16px + env(safe-area-inset-top, 12px));">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                      <span style="font-weight: 800; color: #E5E7EB; font-size: 16px;">🖼️ Предпросмотр и ориентация</span>
+                      <button type="button" on:click={() => pendingRotatePhotoUrl = ''} style="width: 38px; height: 38px; border-radius: 50%; background: #22252A; color: #fff; border: none; font-size: 16px;">✕</button>
+                  </div>
+                  <div style="flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                      <img src={pendingRotatePhotoUrl} alt="preview" style="max-width: 90%; max-height: 65vh; object-fit: contain; border-radius: 16px; transform: rotate({pendingPhotoRotation}deg) scaleX({pendingPhotoFlipX ? -1 : 1}); transition: transform 0.2s;" />
+                  </div>
+                  <div style="display: flex; justify-content: center; gap: 12px; padding: 16px 0;">
+                      <button type="button" on:click={() => pendingPhotoRotation = (pendingPhotoRotation + 90) % 360} style="padding: 10px 16px; border-radius: 100px; background: #1E293B; color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); font-weight: 700; font-size: 13px;">🔄 Повернуть 90°</button>
+                      <button type="button" on:click={() => pendingPhotoFlipX = !pendingPhotoFlipX} style="padding: 10px 16px; border-radius: 100px; background: #1E293B; color: #93C5FD; border: 1px solid rgba(59,130,246,0.35); font-weight: 700; font-size: 13px;">↔️ Отразить</button>
+                  </div>
+                  <button type="button" on:click={confirmSendRotatedPhoto} style="width: 100%; padding: 14px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-weight: 800; font-size: 15px;">➤ Отправить фото</button>
+              </div>
+          {/if}
+          """
+                  ch = ch.replace("<style>", rotate_modal + "\n<style>", 1)
+
+              with open(ch_path, "w", encoding="utf-8") as f:
+                  f.write(ch)
+              print("[OK] 4. Chat.svelte: фикс автоудаления, звук звонка, редактор поворота фото")
+
+          # 5. Sidebar.svelte: группировка историй по автору (1 кружок = альбом историй) + защита от переполнения на старых Android
+          sb_path = "frontend/src/components/Sidebar.svelte"
+          if os.path.exists(sb_path):
+              with open(sb_path, "r", encoding="utf-8") as f:
+                  sb = f.read()
+
+              # Защита localStorage.setItem от QuotaExceededError на старых Android
+              safe_save_fn = """
+              function safeSaveStories(list) {
+                  let arr = [...list];
+                  while (arr.length > 0) {
+                      try {
+                          localStorage.setItem('hydra_stories_v1', JSON.stringify(arr));
+                          return arr;
+                      } catch (e) {
+                          arr.pop(); // удаляем самую старую историю при нехватке памяти
+                      }
+                  }
+                  return arr;
+              }
+
+              $: groupedStories = Object.values((hydraStories || []).reduce((acc, st) => {
+                  const key = st.author || 'Контакт';
+                  if (!acc[key]) acc[key] = { author: key, items: [], hasUnseen: false, latest: st };
+                  acc[key].items.push(st);
+                  if (!st.seen) acc[key].hasUnseen = true;
+                  return acc;
+              }, {}));
+
+              let activeStoryGroup = null;
+              let activeStorySlideIdx = 0;
+
+              function openStoryGroup(grp) {
+                  if (!grp || !grp.items || grp.items.length === 0) return;
+                  activeStoryGroup = grp;
+                  activeStorySlideIdx = 0;
+                  openHydraStory(grp.items[0]);
+              }
+
+              function nextStorySlide(dir = 1) {
+                  if (!activeStoryGroup) return;
+                  const nextIdx = activeStorySlideIdx + dir;
+                  if (nextIdx >= 0 && nextIdx < activeStoryGroup.items.length) {
+                      activeStorySlideIdx = nextIdx;
+                      openHydraStory(activeStoryGroup.items[nextIdx]);
+                  } else {
+                      activeStoryModal = null;
+                      activeStoryGroup = null;
+                  }
+              }
+              """
+              if "groupedStories" not in sb:
+                  sb = sb.replace("let activeStoryModal = null;", "let activeStoryModal = null;\n" + safe_save_fn, 1)
+                  sb = sb.replace("localStorage.setItem('hydra_stories_v1', JSON.stringify(hydraStories));", "hydraStories = safeSaveStories(hydraStories);")
+
+                  # В мобильной и десктопной ленте выводим groupedStories вместо дублей профилей
+                  sb = sb.replace(
+                      """{#each hydraStories as st}
+                              <button type="button" on:click={() => openHydraStory(st)} class:story-nick-pulse={!st.seen} style="padding: 4px 10px; border-radius: 100px; background: #1E1F22; border: 1px solid {!st.seen ? '#10B981' : 'rgba(255,255,255,0.1)'}; color: {!st.seen ? '#34D399' : '#E5E7EB'}; font-size: 11px; font-weight: 700; white-space: nowrap;">
+                                  {st.author}
+                              </button>
+                          {/each}""",
+                      """{#each groupedStories as grp}
+                              <button type="button" on:click={() => openStoryGroup(grp)} class:story-nick-pulse={grp.hasUnseen} style="padding: 4px 10px; border-radius: 100px; background: #1E1F22; border: 1px solid {grp.hasUnseen ? '#10B981' : 'rgba(255,255,255,0.1)'}; color: {grp.hasUnseen ? '#34D399' : '#E5E7EB'}; font-size: 11px; font-weight: 700; white-space: nowrap;">
+                                  {grp.author} {grp.items.length > 1 ? `(${grp.items.length})` : ''}
+                              </button>
+                          {/each}"""
+                  )
+                  sb = sb.replace(
+                      """{#each hydraStories as st}
+                              <div on:click={() => openHydraStory(st)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px;">
+                                  <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: linear-gradient(135deg, #8AB4F8, #4285F4);">
+                                      <div style="width: 100%; height: 100%; border-radius: 50%; background: #1E1F22; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                                          {#if st.image}
+                                              <img src={st.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
+                                          {:else}
+                                              <span style="font-size: 20px;">🔥</span>
+                                          {/if}
+                                      </div>
+                                  </div>
+                                  <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{st.author}</span>
+                              </div>
+                          {/each}""",
+                      """{#each groupedStories as grp}
+                              <div on:click={() => openStoryGroup(grp)} style="display: flex; flex-direction: column; align-items: center; cursor: pointer; min-width: 64px; position: relative;">
+                                  <div style="width: 52px; height: 52px; border-radius: 50%; padding: 2px; background: {grp.hasUnseen ? 'linear-gradient(135deg, #10B981, #3B82F6)' : 'rgba(255,255,255,0.2)'};">
+                                      <div style="width: 100%; height: 100%; border-radius: 50%; background: #1E1F22; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                                          {#if grp.latest.image}
+                                              <img src={grp.latest.image} alt="story" style="width: 100%; height: 100%; object-fit: cover;" />
+                                          {:else}
+                                              <span style="font-size: 20px;">🔥</span>
+                                          {/if}
+                                      </div>
+                                  </div>
+                                  {#if grp.items.length > 1}
+                                      <span style="position: absolute; top: 0; right: 2px; background: #1D4ED8; color: #fff; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 10px;">{grp.items.length}</span>
+                                  {/if}
+                                  <span style="font-size: 11px; color: #E3E3E3; margin-top: 4px; max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{grp.author}</span>
+                              </div>
+                          {/each}"""
+                  )
+
+                  # Полоски слайдов и кнопки пред/след в просмотре Сторис
+                  sb = sb.replace(
+                      '<div>\n                <div style="font-weight: 700; color: #fff; font-size: 16px;">{activeStoryModal.author}</div>',
+                      '<div>\n                <div style="font-weight: 700; color: #fff; font-size: 16px;">{activeStoryModal.author} {activeStoryGroup && activeStoryGroup.items.length > 1 ? `(${activeStorySlideIdx + 1}/${activeStoryGroup.items.length})` : ""}</div>'
+                  )
+                  sb = sb.replace(
+                      '<button type="button" on:click={() => activeStoryModal = null}',
+                      '{#if activeStoryGroup && activeStoryGroup.items.length > 1}<button type="button" on:click|stopPropagation={() => nextStorySlide(-1)} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 34px; height: 34px;">‹</button><button type="button" on:click|stopPropagation={() => nextStorySlide(1)} style="background: rgba(255,255,255,0.15); color: #fff; border: none; border-radius: 50%; width: 34px; height: 34px;">›</button>{/if}\n                <button type="button" on:click={() => { activeStoryModal = null; activeStoryGroup = null; }}'
+                  )
+
+              with open(sb_path, "w", encoding="utf-8") as f:
+                  f.write(sb)
+              print("[OK] 5. Sidebar.svelte: истории сгруппированы по профилю + защита квоты localStorage")
+
+          # 6. App.svelte:
+          # - Пересылка сообщений ("↪️ Переслать") с проверкой прав канала/группы
+          # - Звук входящих сообщений (с учётом DND)
+          # - Глобальная плашка активного звонка сверху
+          # - Замедление опроса GetNetworkStatus с 10с до 60с (экономия батареи)
+          app_path = "frontend/src/App.svelte"
+          if os.path.exists(app_path):
+              with open(app_path, "r", encoding="utf-8") as f:
+                  ap = f.read()
+
+              ap = ap.replace("}, 10 * 1000); // Check status every 10s", "}, 60 * 1000); // Check status every 60s")
+
+              # Звук входящего сообщения
+              ap = ap.replace(
+                  "loadContacts(); // Update last message",
+                  "if (!msg.IsOutgoing && window.HydraNative?.playIncomingSound) window.HydraNative.playIncomingSound('message');\n        loadContacts(); // Update last message"
+              )
+
+              # Переменные и логика пересылки + глобальный баннер звонка
+              fwd_js = """
+              let forwardModalMsg = null;
+              let globalActiveCallBanner = null;
+              if (typeof window !== 'undefined') {
+                  window.addEventListener('hydra-call-banner', () => {
+                      globalActiveCallBanner = window.__hydraActiveCall || null;
+                  });
+              }
+
+              async function executeForwardMessage(targetContact) {
+                  if (!forwardModalMsg || !targetContact) return;
+                  const isChanOrGrp = String(targetContact.Nickname || '').startsWith('👥') || String(targetContact.Nickname || '').startsWith('📢');
+                  if (isChanOrGrp && localStorage.getItem('hydra_group_admins_only_' + targetContact.ID) === '1') {
+                      showToast('⛔ В этой группе/канале запрещена отправка сообщений участникам', 'error');
+                      return;
+                  }
+                  const rawText = forwardModalMsg.Content || '';
+                  const payload = rawText.startsWith('[HYDRA_') ? rawText : ('↪️ Переслано:\n' + rawText);
+                  try {
+                      await AppActions.SendText(targetContact.ID, payload, '');
+                      showToast('✅ Переслано в «' + targetContact.Nickname + '»', 'success');
+                  } catch (e) {
+                      showToast('Ошибка пересылки: ' + e, 'error');
+                  }
+                  forwardModalMsg = null;
+              }
+              """
+              if "let forwardModalMsg =" not in ap:
+                  ap = ap.replace("let showFolderAddList = false;", "let showFolderAddList = false;\n" + fwd_js, 1)
+
+                  # Кнопка "↪️ Переслать" в контекстном меню сообщения
+                  ap = ap.replace(
+                      '            }}>Ответить</div>',
+                      '            }}>Ответить</div>\n            <div class="context-item" on:click={() => {\n                forwardModalMsg = messageContextMenu.message;\n                messageContextMenu.show = false;\n            }}>↪️ Переслать</div>',
+                      1
+                  )
+
+                  # Глобальная плашка звонка + модалка выбора чата для пересылки
+                  global_ui = """
+              {#if globalActiveCallBanner && $mobileView !== 'chat'}
+                  <div on:click={() => { if (globalActiveCallBanner?.contact) selectContact(globalActiveCallBanner.contact); }} style="position: fixed; top: env(safe-area-inset-top, 0px); left: 0; right: 0; z-index: 99998; background: linear-gradient(90deg, #10B981, #059669); color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; box-shadow: 0 4px 16px rgba(0,0,0,0.45); cursor: pointer;">
+                      <span>📞 Идёт звонок: {globalActiveCallBanner.nick || 'Hydra'}</span>
+                      <span>Вернуться ›</span>
+                  </div>
+              {/if}
+
+              {#if forwardModalMsg}
+                  <div on:click={() => forwardModalMsg = null} style="position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(8,9,14,0.88); z-index: 99999; display: flex; align-items: center; justify-content: center; padding: 16px;">
+                      <div on:click|stopPropagation style="background: #1A1C20; border: 1px solid rgba(59,130,246,0.35); border-radius: 24px; padding: 18px; width: 100%; max-width: 360px; max-height: 75vh; display: flex; flex-direction: column;">
+                          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                              <h3 style="margin: 0; font-size: 16px; color: #fff;">↪️ Переслать в...</h3>
+                              <button type="button" on:click={() => forwardModalMsg = null} style="background: #28292D; color: #fff; border: none; border-radius: 50%; width: 32px; height: 32px;">✕</button>
+                          </div>
+                          <div style="overflow-y: auto; display: flex; flex-direction: column; gap: 8px;">
+                              {#each contacts as c}
+                                  <button type="button" on:click={() => executeForwardMessage(c)} style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #121316; border: 1px solid rgba(255,255,255,0.06); border-radius: 14px; color: #E5E7EB; font-weight: 700; font-size: 14px; text-align: left; cursor: pointer;">
+                                      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{c.Nickname}</span>
+                                      <span style="color: #60A5FA; font-size: 12px;">➤</span>
+                                  </button>
+                              {/each}
+                          </div>
+                      </div>
+                  </div>
+              {/if}
+          """
+                  ap = ap.replace("<Toasts />", "<Toasts />\n" + global_ui, 1)
+
+              with open(app_path, "w", encoding="utf-8") as f:
+                  f.write(ap)
+              print("[OK] 6. App.svelte: пересылка сообщений, звук входящих и глобальная плашка звонка готовы")
           PYEOF
-          python3 patch_v350.py
-          rm -f patch_v350.py
+          python3 patch_v360.py
+          rm -f patch_v360.py
+          gofmt -w internal/
+
+          # Формируем красивый отчёт об изменениях прямо в GitHub Actions Summary
+          echo "### 🛠️ Отчёт об изменениях Hydra v3.6.0" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          git diff --stat >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
 
       - name: Install jsQR & Build Frontend (Svelte)
         working-directory: ./frontend
@@ -209,13 +598,13 @@ jobs:
           npm install jsqr --save
           npm run build
 
-      - name: Commit Hydra v3.5.0 Update
+      - name: Commit Hydra v3.6.0 Stage 1
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
             git add .
-            git commit -m "Hydra v3.5.0: GitHub Releases auto-publish & in-app update checker [skip ci]"
+            git commit -m "Hydra v3.6.0: battery fix, DND-aware sounds, call banner, auto-delete fix, photo rotate, grouped stories & message forwarding [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi
@@ -249,22 +638,22 @@ jobs:
           cp -f app/hydra-release-key.jks app/release-key.jks
           gradle assembleRelease --no-daemon
 
-      - name: Publish GitHub Release v3.5.0
+      - name: Publish GitHub Release v3.6.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK_FILE=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "$APK_FILE" Hydra-v3.5.0.apk
-          if gh release view v3.5.0 >/dev/null 2>&1; then
-            gh release upload v3.5.0 Hydra-v3.5.0.apk --clobber
+          cp "$APK_FILE" Hydra-v3.6.0.apk
+          if gh release view v3.6.0 >/dev/null 2>&1; then
+            gh release upload v3.6.0 Hydra-v3.6.0.apk --clobber
           else
-            gh release create v3.5.0 Hydra-v3.5.0.apk \
-              --title "Hydra v3.5.0" \
-              --notes "Hydra v3.5.0: автоматические обновления через GitHub Releases, стабильность UI для Android 7–15, защита подписи и R8."
+            gh release create v3.6.0 Hydra-v3.6.0.apk \
+              --title "Hydra v3.6.0" \
+              --notes "Этап 1: экономия батареи, звук звонков/сообщений с учётом DND, глобальная плашка звонка, фикс автоудаления, поворот фото, группировка историй и пересылка сообщений."
           fi
 
       - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hydra-v3.5.0-Signed-APK
-          path: Hydra-v3.5.0.apk
+          name: Hydra-v3.6.0-Signed-APK
+          path: Hydra-v3.6.0.apk
