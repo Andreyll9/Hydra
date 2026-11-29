@@ -28,6 +28,41 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - nameКогда убрали проверку `if a.Messenger == nil && !isSelf`, переменная `isSelf` в `messages.go` осталась неиспользуемой, и Go-компилятор остановил сборку.
+
+Удаляем лишнюю строку `isSelf := ...` и дособираем `v3.8.0`. Замени `.github/workflows/android.yml` целиком и нажми **Commit changes**:
+
+```yaml
+name: Build Hydra Android (VPS Signed)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -38,166 +73,25 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Apply Hydra v3.8.0 (Remove I2P Runtime, Direct VPS Only)
+      - name: Fix unused isSelf in messages.go (v3.8.0)
         run: |
-          cat << 'PYEOF' > patch_v380.py
-          import os, re, textwrap
+          cat << 'PYEOF' > fix_isself.py
+          import os
 
-          ver_num = "3.8.0"
-          ver_full = "3.8.0-hydra"
-
-          # 0. Версия 3.8.0-hydra
-          gr_path = "android/app/build.gradle"
-          if os.path.exists(gr_path):
-              with open(gr_path, "r", encoding="utf-8") as f:
-                  gr = f.read()
-              gr = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver_full}"', gr)
-              gr = re.sub(r'versionCode\s+\d+', 'versionCode 380', gr)
-              with open(gr_path, "w", encoding="utf-8") as f:
-                  f.write(gr)
-
-          for root, _, files in os.walk("internal/appcore"):
-              for fn in files:
-                  if fn.endswith(".go"):
-                      fp = os.path.join(root, fn)
-                      with open(fp, "r", encoding="utf-8") as f:
-                          txt = f.read()
-                      if "AppVersion:" in txt:
-                          txt = re.sub(r'AppVersion:\s*"[^"]+"', f'AppVersion: "{ver_full}"', txt)
-                          with open(fp, "w", encoding="utf-8") as f:
-                              f.write(txt)
-
-          # 1. appcore.go: отключаем запуск SAMRouter и локального I2P-мессенджера в ConnectToI2P
-          ac_path = "internal/appcore/appcore.go"
-          if os.path.exists(ac_path):
-              with open(ac_path, "r", encoding="utf-8") as f:
-                  ac = f.read()
-
-              new_connect = textwrap.dedent(r'''
-                  func (a *AppCore) ConnectToI2P() {
-                  	a.SetNetworkStatus(StatusConnecting)
-                  	if a.Identity != nil && a.Identity.Keys != nil {
-                  		dest := a.Identity.Keys.PublicKeyBase64
-                  		router.SetGlobalPrivateKey(a.Identity.Keys.SigningPrivateKey)
-                  		if a.Repo != nil {
-                  			if user, _ := a.Repo.GetMyProfile(a.Ctx); user != nil {
-                  				user.I2PAddress = dest
-                  				_ = a.Repo.SaveUser(a.Ctx, user)
-                  			}
-                  		}
-                  	}
-                  	a.SetNetworkStatus(StatusOnline)
-                  	go a.StartVPSRelayLoop()
-                  }
-              ''').strip()
-
-              ac = re.sub(
-                  r'func \(a \*AppCore\) ConnectToI2P\(\) \{[\s\S]*?\n\}',
-                  new_connect,
-                  ac,
-                  count=1
-              )
-              with open(ac_path, "w", encoding="utf-8") as f:
-                  f.write(ac)
-              print("[OK] 1. appcore.go: ConnectToI2P переведён напрямую на VPS без SAMRouter")
-
-          # 2. messages.go: прямая отправка через SendViaVPSRelay без I2P-проверок и ожиданий
           ms_path = "internal/appcore/messages.go"
           if os.path.exists(ms_path):
               with open(ms_path, "r", encoding="utf-8") as f:
                   ms = f.read()
-
-              ms = ms.replace(
-                  'if a.Messenger == nil && !isSelf {\n\t\treturn fmt.Errorf("not connected to I2P")\n\t}',
-                  '// Прямой режим VPS без I2P'
-              )
-              ms = ms.replace(
-                  'if a.Messenger == nil {\n\t\treturn fmt.Errorf("messenger not started")\n\t}',
-                  '// Прямой режим VPS без I2P'
-              )
-
-              old_direct_send = """\tif contactID != a.Identity.Keys.UserID {
-          \t\tif err := a.Messenger.SendTextMessageWithID(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); err != nil {
-          \t\t\tlog.Printf("[AppCore] Direct Messenger error to %s (%v), routing via VPS E2EE Relay...", contact.Nickname, err)
-          \t\t\tif relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
-          \t\t\t\treturn fmt.Errorf("ошибка отправки через релей: %w", relayErr)
-          \t\t\t}
-          \t\t} else {
-          \t\t\t// Дублируем в быстрый буфер VPS релея для мгновенной доставки на мобильные узлы
-          \t\t\tgo func() {
-          \t\t\t\t_ = a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID)
-          \t\t\t}()
-          \t\t}
-          \t}"""
-              new_direct_send = """\tif contactID != a.Identity.Keys.UserID {
-          \t\tif relayErr := a.SendViaVPSRelay(contact.I2PAddress, contact.ChatID, msgID, text, replyToID); relayErr != nil {
-          \t\t\treturn fmt.Errorf("ошибка отправки через релей: %w", relayErr)
-          \t\t}
-          \t}"""
-              ms = ms.replace(old_direct_send, new_direct_send)
-
-              # В sendAsCompressedImages убираем обращение к nil a.Messenger
-              ms = ms.replace(
-                  "if err := a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments); err != nil {",
-                  "if a.Messenger == nil || a.Messenger.SendAttachmentMessageWithID(destination, actualChatID, msgID, text, replyToID, attachments) != nil {"
-              )
-
+              ms = ms.replace("\tisSelf := a.Identity != nil && contactID == a.Identity.Keys.UserID\n", "")
               with open(ms_path, "w", encoding="utf-8") as f:
                   f.write(ms)
-              print("[OK] 2. messages.go: отправка текста и файлов переведена напрямую на VPS")
-
-          # 3. contacts.go: убираем лишний SendHandshake
-          ct_path = "internal/appcore/contacts.go"
-          if os.path.exists(ct_path):
-              with open(ct_path, "r", encoding="utf-8") as f:
-                  ct = f.read()
-              ct = ct.replace(
-                  '\tif a.Messenger != nil {\n\t\tgo func(dst string) { _ = a.Messenger.SendHandshake(dst) }(destination)\n\t}\n',
-                  ''
-              )
-              with open(ct_path, "w", encoding="utf-8") as f:
-                  f.write(ct)
-              print("[OK] 3. contacts.go: удалён I2P SendHandshake")
-
-          # 4. reseed.go: заменяем мёртвый код I2P netDb на безопасные заглушки
-          rs_path = "internal/appcore/reseed.go"
-          if os.path.exists(rs_path):
-              reseed_stub = textwrap.dedent(r'''
-                  package appcore
-
-                  import "fmt"
-
-                  // ExportReseed отключён (Hydra работает напрямую через VPS E2EE Relay без I2P).
-                  func (a *AppCore) ExportReseed() (string, error) {
-                  	return "", fmt.Errorf("I2P отключён в Hydra")
-                  }
-
-                  // ImportReseed отключён (Hydra работает напрямую через VPS E2EE Relay без I2P).
-                  func (a *AppCore) ImportReseed(zipPath string) error {
-                  	return fmt.Errorf("I2P отключён в Hydra")
-                  }
-              ''').lstrip()
-              with open(rs_path, "w", encoding="utf-8") as f:
-                  f.write(reseed_stub)
-              print("[OK] 4. reseed.go: вычищен мёртвый код I2P netDb")
-
-          # 5. Settings.svelte: обновляем версию до 3.8.0 и убираем мёртвые функции reseed
-          st_path = "frontend/src/components/Settings.svelte"
-          if os.path.exists(st_path):
-              with open(st_path, "r", encoding="utf-8") as f:
-                  st = f.read()
-              st = re.sub(r'const HYDRA_LOCAL_VER = "[^"]*";', f'const HYDRA_LOCAL_VER = "{ver_num}";', st)
-              st = re.sub(r"aboutInfo\.app_version \|\| '[^']+'", f"aboutInfo.app_version || '{ver_full}'", st)
-              st = re.sub(r'\s*async function onExportReseed\(\) \{[\s\S]*?\n    \}\n\s*async function onImportReseed\(\) \{[\s\S]*?\n    \}', '', st, count=1)
-              with open(st_path, "w", encoding="utf-8") as f:
-                  f.write(st)
-              print("[OK] 5. Settings.svelte: версия 3.8.0 и чистка reseed")
+              print("[OK] messages.go: удалена неиспользуемая переменная isSelf")
           PYEOF
-          python3 patch_v380.py
-          rm -f patch_v380.py
+          python3 fix_isself.py
+          rm -f fix_isself.py
           gofmt -w internal/
 
-          echo "### 🛠️ Отчёт об изменениях Hydra v3.8.0 (No I2P)" >> $GITHUB_STEP_SUMMARY
+          echo "### 🛠️ Отчёт об изменениях Hydra v3.8.0 (hotfix)" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           git diff --stat >> $GITHUB_STEP_SUMMARY || true
           echo '```' >> $GITHUB_STEP_SUMMARY
@@ -209,13 +103,13 @@ jobs:
           npm install jsqr --save
           npm run build
 
-      - name: Commit Hydra v3.8.0 Clean VPS Core
+      - name: Commit Hydra v3.8.0 Fix
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
             git add .
-            git commit -m "Hydra v3.8.0: remove I2P runtime overhead, direct VPS E2EE relay only [skip ci]"
+            git commit -m "Hydra v3.8.0: remove unused isSelf variable in messages.go [skip ci]"
             git pull --rebase origin main || true
             git push || true
           fi
