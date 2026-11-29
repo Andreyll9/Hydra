@@ -635,6 +635,31 @@
     let attachCamStream = null;
     let attachCamVideoEl = null;
     let isUploadingMedia = false;
+
+    let chunkProgressPct = 0;
+    EventsOn('chunk_progress', (p) => {
+        if (!p) return;
+        isUploadingMedia = p.percent < 100;
+        chunkProgressPct = p.percent || 0;
+        uploadingLabel = (p.mode === 'download' ? '⬇️ Скачивание E2EE: ' : '⬆️ Отправка E2EE: ') + (p.name || 'файл') + ' (' + chunkProgressPct + '%)';
+    });
+
+    async function downloadBigFileCard(rawJson) {
+        try {
+            isUploadingMedia = true;
+            uploadingLabel = '⬇️ Подготовка скачивания E2EE...';
+            await AppActions.AcceptFileTransfer('BIGFILE:' + rawJson);
+        } catch (e) {
+            alert('Ошибка скачивания: ' + e);
+        } finally {
+            isUploadingMedia = false;
+        }
+    }
+
+    function parseBigFileMeta(content) {
+        try { return JSON.parse(String(content).slice('[HYDRA_BIGFILE]:'.length)); } catch (e) { return null; }
+    }
+    
     let uploadingLabel = 'Шифрование E2EE...';
 
     
@@ -1664,6 +1689,18 @@
                             <img src={msg.Content.slice('[HYDRA_STICKER]:'.length)} alt="sticker" style="width: 150px; height: 150px; object-fit: contain; background: transparent;" />
                         {/if}
                     </div>
+                {:else if msg.Content && msg.Content.startsWith('[HYDRA_BIGFILE]:')}
+                    {@const bf = parseBigFileMeta(msg.Content)}
+                    {#if bf}
+                        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 6px; min-width: 210px;">
+                            <div style="font-size: 26px;">📦</div>
+                            <div style="flex: 1; min-width: 0;">
+                                <div style="font-weight: 700; font-size: 13px; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{bf.name}</div>
+                                <div style="font-size: 11px; color: #93C5FD;">{(bf.size / (1024*1024)).toFixed(2)} МБ • E2EE ({bf.chunks} ч.)</div>
+                            </div>
+                            <button type="button" on:click|stopPropagation={() => downloadBigFileCard(msg.Content.slice('[HYDRA_BIGFILE]:'.length))} style="background: #10B981; color: #fff; border: none; border-radius: 100px; padding: 7px 12px; font-size: 11px; font-weight: 800; cursor: pointer;">⬇️</button>
+                        </div>
+                    {/if}
                 {:else if msg.Content && msg.Content.startsWith('[HYDRA_VIDEO]:')}
                     <div style="padding: 4px; max-width: 260px;">
                         <video controls playsinline src={msg.Content.slice('[HYDRA_VIDEO]:'.length)} style="width: 100%; max-height: 320px; border-radius: 14px; background: #000;"></video>

@@ -1,11 +1,15 @@
 <script>
 
     const HYDRA_GH_REPO = "Andreyll9/Hydra";
-    const HYDRA_LOCAL_VER = "3.6.0";
+    const HYDRA_LOCAL_VER = "3.7.0";
     let updateChecking = false;
     let updateStatusText = '';
     let updateDownloadUrl = '';
     let updateLatestTag = '';
+    let updateExpectedSha256 = '';
+    if (typeof window !== 'undefined') {
+        window.__onHydraUpdateProgress = (msg) => { updateStatusText = msg; };
+    }
 
     function compareSemver(a, b) {
         const pa = String(a).replace(/^v/i, '').split('-')[0].split('.').map(Number);
@@ -36,6 +40,16 @@
             if (latestTag && compareSemver(latestTag, HYDRA_LOCAL_VER) > 0) {
                 updateLatestTag = latestTag;
                 updateDownloadUrl = apkAsset ? apkAsset.browser_download_url : (data.html_url || '');
+                const shaAsset = (data.assets || []).find(a => String(a.name || '').toUpperCase().includes('SHA256'));
+                if (shaAsset && shaAsset.browser_download_url) {
+                    try {
+                        const sr = await fetch(shaAsset.browser_download_url);
+                        if (sr.ok) {
+                            const stxt = await sr.text();
+                            updateExpectedSha256 = (stxt.trim().split(/\s+/)[0] || '').trim();
+                        }
+                    } catch (e) {}
+                }
                 updateStatusText = 'Доступна новая версия ' + latestTag;
             } else {
                 updateStatusText = '✅ Установлена последняя версия (v' + HYDRA_LOCAL_VER + ')';
@@ -49,7 +63,9 @@
 
     function openHydraUpdateDownload() {
         if (!updateDownloadUrl) return;
-        if (window.HydraNative && typeof window.HydraNative.openExternalUrl === 'function') {
+        if (window.HydraNative && typeof window.HydraNative.downloadAndVerifyUpdate === 'function') {
+            window.HydraNative.downloadAndVerifyUpdate(updateDownloadUrl, updateExpectedSha256 || '');
+        } else if (window.HydraNative && typeof window.HydraNative.openExternalUrl === 'function') {
             window.HydraNative.openExternalUrl(updateDownloadUrl);
         } else {
             window.open(updateDownloadUrl, '_blank');
@@ -822,7 +838,7 @@
                                 <img src="/icon.png" alt="Hydra" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
                             </div>
                             <h2 class="about-title">Hydra</h2>
-                            <p class="about-version">Version {aboutInfo.app_version || '3.6.0-hydra'}</p>
+                            <p class="about-version">Version {aboutInfo.app_version || '3.7.0-hydra'}</p>
 
         <div style="margin: 14px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;">
             <button type="button" on:click={checkHydraUpdates} disabled={updateChecking} style="padding: 10px 20px; border-radius: 100px; background: #1D4ED8; color: #fff; border: none; font-size: 13px; font-weight: 700; cursor: pointer; opacity: {updateChecking ? 0.65 : 1};">

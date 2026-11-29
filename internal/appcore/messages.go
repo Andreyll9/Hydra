@@ -321,7 +321,12 @@ func (a *AppCore) SendFileMessage(chatID, text, replyToID string, files []string
 		return a.sendAsCompressedImages(destination, actualChatID, msgID, text, replyToID, files, isSelf, now, contact)
 	}
 
-	return a.sendAsFileOffer(destination, actualChatID, msgID, text, replyToID, files, isSelf, now, contact)
+	for _, fp := range files {
+		if err := a.sendChunkedBigFile(chatID, fp, replyToID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SaveAttachment сохраняет вложение на диск
@@ -351,6 +356,9 @@ func (a *AppCore) SaveAttachment(filename string, data []byte) (string, error) {
 
 // AcceptFileTransfer accepts an incoming file offer
 func (a *AppCore) AcceptFileTransfer(messageID string) error {
+	if strings.HasPrefix(messageID, "BIGFILE:") {
+		return a.downloadChunkedBigFile(strings.TrimPrefix(messageID, "BIGFILE:"))
+	}
 	a.TransferMu.RLock()
 	transfer, exists := a.PendingTransfers[messageID]
 	a.TransferMu.RUnlock()
