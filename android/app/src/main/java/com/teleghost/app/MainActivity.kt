@@ -148,6 +148,9 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                     runOnUiThread {
                         webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('🔍 Проверка SHA-256 и подписи APK...', 100);", null)
                     }
+                    runOnUiThread {
+                        webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('🔍 Проверка подписи APK...', 100);", null)
+                    }
                     val actualFileHash = md.digest().joinToString("") { "%02x".format(it) }
                     if (expectedSha256.isNotEmpty() && !actualFileHash.equals(expectedSha256.trim(), ignoreCase = true)) {
                         apkFile.delete()
@@ -156,21 +159,38 @@ fun handleDirectReplyFromNotification(senderNick: String, replyText: String) {
                         }
                         return@Thread
                     }
-                    val expectedCert = "AF3C225F897FBC937DABC30D2517B1325D901EED1954FF8BCD03D82E8A8637ED"
-                    val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners ?: emptyArray()
-                    } else {
-                        @Suppress("DEPRECATION")
-                        packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures ?: emptyArray()
+                    
+                    // Сравниваем подпись скачанного APK с подписью запущенного приложения
+                    val isSigValid = try {
+                        val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
+                        }
+                        
+                        val currentSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)?.signatures
+                        }
+                        
+                        if (archiveSigs != null && currentSigs != null) {
+                            val archiveSet = archiveSigs.map { it.toCharsString() }.toSet()
+                            val currentSet = currentSigs.map { it.toCharsString() }.toSet()
+                            archiveSet.intersect(currentSet).isNotEmpty()
+                        } else {
+                            false
+                        }
+                    } catch (e: Exception) {
+                        false
                     }
-                    val certMd = java.security.MessageDigest.getInstance("SHA-256")
-                    val sigValid = archiveSigs.any { s ->
-                        certMd.digest(s.toByteArray()).joinToString("") { "%02X".format(it) }.equals(expectedCert, ignoreCase = true)
-                    }
-                    if (!sigValid) {
+
+                    if (!isSigValid) {
                         apkFile.delete()
                         runOnUiThread {
-                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не принадлежит Hydra!', -1);", null)
+                            webView.evaluateJavascript("if(window.__onHydraUpdateProgress) window.__onHydraUpdateProgress('❌ Ошибка: подпись APK не совпадает с установленным приложением!', -1);", null)
                         }
                         return@Thread
                     }
