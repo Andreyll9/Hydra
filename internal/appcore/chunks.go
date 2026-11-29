@@ -175,5 +175,6 @@ func (a *AppCore) downloadChunkedBigFile(metaJson string) error {
 	}
 	outFile.Close()
 
-	return a.SaveFileToLocation(outPath, meta.Name)
+	a.Emitter.Emit("chunk_downloaded", map[string]interface{}{"path": outPath, "name": meta.Name})
+	return nil
 }

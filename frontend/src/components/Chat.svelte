@@ -637,6 +637,11 @@
     let isUploadingMedia = false;
 
     let chunkProgressPct = 0;
+    EventsOn('chunk_downloaded', async (p) => {
+        if (!p || !p.path) return;
+        try { await AppActions.SaveFileToLocation(p.path, p.name || 'file.bin'); } catch (e) {}
+    });
+
     EventsOn('chunk_progress', (p) => {
         if (!p) return;
         isUploadingMedia = p.percent < 100;
